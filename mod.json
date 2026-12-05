@@ -1,0 +1,17 @@
+{
+    "geode": "5.9.0",
+    "gd": {
+        "win": "2.2091",
+        "android": "2.2091",
+        "mac": "2.2091",
+        "ios": "2.2091"
+    },
+    "id": "googleprow4ik.firstmod",
+    "name": "My First Mod",
+    "version": "v1.0.0",
+    "developer": "googleprow4ik",
+    "description": "My first Geode mod",
+    "dependencies": {
+        "geode.node-ids": ">=v1.23.3"
+    }
+}
