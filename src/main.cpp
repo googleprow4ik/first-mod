@@ -10,8 +10,12 @@ struct CreatorStats {
     int levels = 0;
     int downloads = 0;
     int likes = 0;
+    int stars = 0;
     int rated = 0;
-    int cp = 0;
+    int featured = 0;
+    int epic = 0;
+    int legendary = 0;
+    int mythic = 0;
     bool capped = false;
 };
 
@@ -38,16 +42,33 @@ static CCNode* makeIcon(char const* frame, float height) {
     return spr;
 }
 
+// Скруглённая подложка. Рисуется крупнее и уменьшается, чтобы углы были мелкими
+static CCNode* makeBg(float w, float h, ccColor3B color, GLubyte opacity) {
+    float k = 3.f;
+    auto bg = CCScale9Sprite::create("square02b_001.png", CCRect{0.f, 0.f, 80.f, 80.f});
+    bg->setContentSize(CCSize{w * k, h * k});
+    bg->setScale(1.f / k);
+    bg->setColor(color);
+    bg->setOpacity(opacity);
+    return bg;
+}
+
 static void fillMessage(CCNode* box, char const* msg) {
     box->removeAllChildren();
+
     auto label = CCLabelBMFont::create(msg, "bigFont.fnt");
-    label->setScale(0.3f);
-    label->setOpacity(200);
-    box->addChild(label);
+    label->setScale(0.28f);
+    label->setColor(ccColor3B{255, 255, 255});
+    float w = label->getContentSize().width * label->getScale() + 16.f;
+
+    box->addChild(makeBg(w + 3.f, 17.f, ccColor3B{60, 32, 14}, 230), -2);
+    box->addChild(makeBg(w, 14.f, ccColor3B{130, 74, 38}, 235), -1);
+    box->addChild(label, 1);
 }
 
 struct StatItem {
     char const* icon;
+    char const* fallback;
     std::string text;
     ccColor3B color;
 };
@@ -55,16 +76,21 @@ struct StatItem {
 static void fillStatsBox(CCNode* box, CreatorStats const& s) {
     box->removeAllChildren();
 
-    std::vector<StatItem> items = {
-        { nullptr, fmt::format("{}{} lvls", s.levels, s.capped ? "+" : ""), ccColor3B{255, 255, 255} },
-        { "GJ_downloadsIcon_001.png", shortNum(s.downloads), ccColor3B{90, 200, 255} },
-        { "GJ_likesIcon_001.png", shortNum(s.likes), ccColor3B{255, 120, 160} },
-        { "GJ_starsIcon_001.png", std::to_string(s.rated), ccColor3B{255, 220, 60} },
-        { "GJ_hammerIcon_001.png", std::to_string(s.cp), ccColor3B{255, 170, 40} },
-    };
+    std::vector<StatItem> items;
+    items.push_back({ nullptr, "", fmt::format("{}{} lvls", s.levels, s.capped ? "+" : ""), ccColor3B{255, 255, 255} });
+    items.push_back({ "GJ_downloadsIcon_001.png", "DL", shortNum(s.downloads), ccColor3B{150, 225, 255} });
+    items.push_back({ "GJ_likesIcon_001.png", "Likes", shortNum(s.likes), ccColor3B{255, 170, 200} });
+    items.push_back({ "GJ_starsIcon_001.png", "Stars", shortNum(s.stars), ccColor3B{255, 235, 90} });
 
-    float gap = 12.f;
-    float iconH = 11.f;
+    // Оценки показываем только если такие уровни есть
+    if (s.rated > 0) items.push_back({ nullptr, "Rate", std::to_string(s.rated), ccColor3B{255, 255, 255} });
+    if (s.featured > 0) items.push_back({ "GJ_featuredCoin_001.png", "Feat", std::to_string(s.featured), ccColor3B{255, 215, 80} });
+    if (s.epic > 0) items.push_back({ "GJ_epicCoin_001.png", "Epic", std::to_string(s.epic), ccColor3B{255, 160, 60} });
+    if (s.legendary > 0) items.push_back({ "GJ_epicCoin2_001.png", "Leg", std::to_string(s.legendary), ccColor3B{255, 110, 150} });
+    if (s.mythic > 0) items.push_back({ "GJ_epicCoin3_001.png", "Myth", std::to_string(s.mythic), ccColor3B{120, 230, 255} });
+
+    float gap = 10.f;
+    float iconH = 10.f;
 
     struct Built {
         CCNode* icon;
@@ -74,37 +100,46 @@ static void fillStatsBox(CCNode* box, CreatorStats const& s) {
     float total = 0.f;
 
     for (auto& it : items) {
-        auto label = CCLabelBMFont::create(it.text.c_str(), "bigFont.fnt");
-        label->setScale(0.3f);
-        label->setColor(it.color);
         CCNode* icon = it.icon ? makeIcon(it.icon, iconH) : nullptr;
 
+        std::string t = it.text;
+        if (!icon && it.fallback[0] != '\0') t = std::string(it.fallback) + " " + it.text;
+
+        auto label = CCLabelBMFont::create(t.c_str(), "bigFont.fnt");
+        label->setScale(0.28f);
+        label->setColor(it.color);
+
         float lw = label->getContentSize().width * label->getScale();
-        float iw = icon ? icon->getContentSize().width * icon->getScale() + 3.f : 0.f;
+        float iw = icon ? icon->getContentSize().width * icon->getScale() + 2.f : 0.f;
         built.push_back({ icon, label });
         total += iw + lw;
     }
     total += gap * static_cast<float>(built.size() - 1);
 
-    auto bg = CCScale9Sprite::create("square02b_001.png", CCRect{0.f, 0.f, 80.f, 80.f});
-    bg->setContentSize(CCSize{total + 18.f, 18.f});
-    bg->setColor(ccColor3B{0, 0, 0});
-    bg->setOpacity(120);
-    box->addChild(bg, -1);
-
+    auto content = CCNode::create();
     float x = -total / 2.f;
     for (auto& b : built) {
         if (b.icon) {
             float iw = b.icon->getContentSize().width * b.icon->getScale();
             b.icon->setPosition({x + iw / 2.f, 0.f});
-            box->addChild(b.icon);
-            x += iw + 3.f;
+            content->addChild(b.icon);
+            x += iw + 2.f;
         }
         b.label->setAnchorPoint({0.f, 0.5f});
         b.label->setPosition({x, 0.f});
-        box->addChild(b.label);
+        content->addChild(b.label);
         x += b.label->getContentSize().width * b.label->getScale() + gap;
     }
+
+    // Если не помещается по ширине, уменьшаем
+    float maxW = 400.f;
+    float fit = (total + 16.f > maxW) ? (maxW - 16.f) / total : 1.f;
+    content->setScale(fit);
+    float bgW = total * fit + 16.f;
+
+    box->addChild(makeBg(bgW + 3.f, 17.f, ccColor3B{60, 32, 14}, 230), -2);
+    box->addChild(makeBg(bgW, 14.f, ccColor3B{130, 74, 38}, 235), -1);
+    box->addChild(content, 1);
 }
 
 class StatsFetcher : public CCObject, public LevelManagerDelegate {
@@ -162,9 +197,16 @@ public:
                 int stars = asInt(lvl->m_stars);
                 int featured = asInt(lvl->m_featured);
                 int epic = asInt(lvl->m_isEpic);
+
                 if (stars > 0 || featured > 0 || epic > 0) {
-                    m_stats.rated++;
-                    m_stats.cp += 1 + (featured > 0 ? 1 : 0) + epic;
+                    m_stats.stars += stars;
+
+                    // Каждый уровень считается один раз, по высшей оценке
+                    if (epic >= 3) m_stats.mythic++;
+                    else if (epic == 2) m_stats.legendary++;
+                    else if (epic == 1) m_stats.epic++;
+                    else if (featured > 0) m_stats.featured++;
+                    else m_stats.rated++;
                 }
             }
         }
