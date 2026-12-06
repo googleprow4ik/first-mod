@@ -65,6 +65,220 @@ static std::string slotLabel(int id, std::vector<SongEntry> const& songs) {
     return "not downloaded";
 }
 
+// ---------- Фоновое воспроизведение ----------
+
+// Окна, пока открыты которые фоновая музыка ставится на паузу (подбор по названиям классов)
+static char const* BLOCKERS[] = {
+    "SFXBrowser", "MusicBrowser", "CustomSongLayer", "SongSelectNode",
+    "SetupSongTriggerPopup", "SetupSFXPopup", "SongOptionsLayer"
+};
+
+class EditorMusic : public CCObject {
+public:
+    FMOD::Sound* m_sound = nullptr;
+    FMOD::Channel* m_channel = nullptr;
+    size_t m_index = 0;
+    bool m_started = false;
+    unsigned int m_lastMs = 0;
+    float m_clock = 0.f;
+    float m_levelMusicUntil = 0.f;
+    int m_currentId = 0;
+    std::string m_lastNote;
+
+    static EditorMusic* get() {
+        static EditorMusic* inst = nullptr;
+        if (!inst) {
+            inst = new EditorMusic();
+            inst->retain();
+        }
+        return inst;
+    }
+
+    void ensureStarted() {
+        if (m_started) return;
+        m_started = true;
+        // Интервал 0: проверка каждый кадр, пауза включается мгновенно
+        CCDirector::get()->getScheduler()->scheduleSelector(
+            schedule_selector(EditorMusic::tick), this, 0.f, false
+        );
+    }
+
+    // Показываем уведомление только когда состояние поменялось
+    void note(std::string const& msg) {
+        if (msg == m_lastNote) return;
+        m_lastNote = msg;
+        log::info("{}", msg);
+        if (!Mod::get()->getSettingValue<bool>("music-notices")) return;
+        Notification::create(msg, NotificationIcon::Info)->show();
+    }
+
+    std::vector<int> playlist() {
+        std::vector<int> ids;
+        for (int i = 1; i <= 5; i++) {
+            auto key = fmt::format("track-{}", i);
+            int64_t id = Mod::get()->getSettingValue<int64_t>(key);
+            if (id > 0) ids.push_back(static_cast<int>(id));
+        }
+        return ids;
+    }
+
+    void stopAll() {
+        if (m_channel) {
+            m_channel->stop();
+            m_channel = nullptr;
+        }
+        if (m_sound) {
+            m_sound->release();
+            m_sound = nullptr;
+        }
+        m_currentId = 0;
+    }
+
+    // Переключить на следующий трек: останавливаем текущий, а следующий запустится сам
+    void skip() {
+        this->stopAll();
+    }
+
+    // Играет ли музыка уровня или превью трека: проверяем, бежит ли её время.
+    // Пауза включается сразу, а возвращаемся к своим трекам только после 0.3 с тишины.
+    bool levelMusicActive() {
+        auto audio = FMODAudioEngine::get();
+        if (!audio) return false;
+        unsigned int ms = audio->getMusicTimeMS(0);
+        if (ms != m_lastMs) {
+            m_lastMs = ms;
+            m_levelMusicUntil = m_clock + 0.3f;
+        }
+        return m_clock < m_levelMusicUntil;
+    }
+
+    std::string pauseReason(CCScene* scene, LevelEditorLayer* editor) {
+        // Тест уровня
+        if (static_cast<int>(editor->m_playbackMode) == 1) return "level test";
+
+        // Музыка уровня или превью другого трека
+        if (this->levelMusicActive()) return "level music or preview";
+
+        // Открыт выбор треков или SFX
+        auto children = scene->getChildren();
+        if (children) {
+            for (auto node : CCArrayExt<CCNode*>(children)) {
+                if (!node) continue;
+                char const* name = typeid(*node).name();
+                for (auto part : BLOCKERS) {
+                    if (std::strstr(name, part)) return "song or SFX menu";
+                }
+            }
+        }
+        return "";
+    }
+
+    void playNext(std::vector<int> const& ids) {
+        auto audio = FMODAudioEngine::get();
+        if (!audio || !audio->m_system || ids.empty()) return;
+
+        float vol = static_cast<float>(Mod::get()->getSettingValue<int64_t>("music-volume")) / 100.f;
+
+        for (size_t tries = 0; tries < ids.size(); tries++) {
+            size_t pos = m_index % ids.size();
+            int id = ids[pos];
+            m_index = (m_index + 1) % ids.size();
+
+            std::string path = std::string(MusicDownloadManager::sharedState()->pathForSong(id));
+            if (!std::filesystem::exists(path)) {
+                this->note(fmt::format("Editor music: song {} is not downloaded", id));
+                continue;
+            }
+
+            this->stopAll();
+            // Явно без повтора: следующий трек должен включиться по окончании этого
+            if (audio->m_system->createStream(path.c_str(), FMOD_LOOP_OFF | FMOD_2D, nullptr, &m_sound) != FMOD_OK) {
+                m_sound = nullptr;
+                this->note(fmt::format("Editor music: cannot open song {}", id));
+                continue;
+            }
+            if (audio->m_system->playSound(m_sound, nullptr, false, &m_channel) != FMOD_OK) {
+                this->stopAll();
+                this->note(fmt::format("Editor music: cannot play song {}", id));
+                continue;
+            }
+            m_channel->setVolume(vol);
+            m_currentId = id;
+
+            auto songs = loadDownloadedSongs();
+            this->note(fmt::format(
+                "Editor music: playing {}/{}: {}", pos + 1, ids.size(), slotLabel(id, songs)
+            ));
+            return;
+        }
+    }
+
+    void tick(float dt) {
+        m_clock += dt;
+
+        auto scene = CCDirector::get()->getRunningScene();
+        LevelEditorLayer* editor = scene ? scene->getChildByType<LevelEditorLayer>(0) : nullptr;
+
+        if (!editor) {
+            this->stopAll();
+            m_lastNote.clear();
+            return;
+        }
+
+        if (!Mod::get()->getSettingValue<bool>("music-enabled")) {
+            this->stopAll();
+            return;
+        }
+
+        auto ids = this->playlist();
+        if (ids.empty()) {
+            this->stopAll();
+            this->note("Editor music: no tracks set (open the Music menu in the editor)");
+            return;
+        }
+
+        std::string reason = this->pauseReason(scene, editor);
+
+        bool playing = false;
+        if (m_channel) {
+            if (m_channel->isPlaying(&playing) != FMOD_OK) {
+                playing = false;
+                m_channel = nullptr;
+            }
+        }
+
+        // Второй способ заметить конец трека: позиция дошла до длины
+        if (playing && m_sound) {
+            unsigned int pos = 0, len = 0;
+            if (m_channel->getPosition(&pos, FMOD_TIMEUNIT_MS) == FMOD_OK &&
+                m_sound->getLength(&len, FMOD_TIMEUNIT_MS) == FMOD_OK &&
+                len > 0 && pos + 150 >= len) {
+                this->stopAll();
+                playing = false;
+            }
+        }
+
+        if (!playing) {
+            if (reason.empty()) this->playNext(ids); // следующий трек по очереди
+            return;
+        }
+
+        float vol = static_cast<float>(Mod::get()->getSettingValue<int64_t>("music-volume")) / 100.f;
+        m_channel->setVolume(vol);
+
+        bool wasPaused = false;
+        m_channel->getPaused(&wasPaused);
+        bool shouldPause = !reason.empty();
+        m_channel->setPaused(shouldPause);
+
+        if (shouldPause && !wasPaused) {
+            this->note(fmt::format("Editor music: paused ({})", reason));
+        } else if (!shouldPause && wasPaused) {
+            this->note(fmt::format("Editor music: resumed song {}", m_currentId));
+        }
+    }
+};
+
 // ---------- Окно выбора песни с поиском ----------
 
 class SongPickPopup : public Popup {
@@ -245,12 +459,17 @@ protected:
             this, menu_selector(MusicMenuPopup::onToggle), 0.7f
         );
         toggler->toggle(Mod::get()->getSettingValue<bool>("music-enabled"));
-        m_buttonMenu->addChildAtPosition(toggler, Anchor::Bottom, {-50.f, 30.f});
+        m_buttonMenu->addChildAtPosition(toggler, Anchor::Bottom, {-120.f, 30.f});
 
         auto toggleLabel = CCLabelBMFont::create("Music on", "bigFont.fnt");
         toggleLabel->setScale(0.45f);
         toggleLabel->setAnchorPoint({0.f, 0.5f});
-        m_mainLayer->addChildAtPosition(toggleLabel, Anchor::Bottom, {-25.f, 30.f});
+        m_mainLayer->addChildAtPosition(toggleLabel, Anchor::Bottom, {-95.f, 30.f});
+
+        auto skipSpr = ButtonSprite::create("Next");
+        skipSpr->setScale(0.55f);
+        auto skip = CCMenuItemSpriteExtra::create(skipSpr, this, menu_selector(MusicMenuPopup::onSkip));
+        m_buttonMenu->addChildAtPosition(skip, Anchor::Bottom, {100.f, 30.f});
 
         return true;
     }
@@ -289,6 +508,10 @@ protected:
         Mod::get()->setSettingValue<bool>("music-enabled", !toggler->isToggled());
     }
 
+    void onSkip(CCObject*) {
+        EditorMusic::get()->skip();
+    }
+
 public:
     static MusicMenuPopup* create() {
         auto ret = new MusicMenuPopup();
@@ -298,198 +521,6 @@ public:
         }
         delete ret;
         return nullptr;
-    }
-};
-
-// ---------- Фоновое воспроизведение ----------
-
-// Окна, пока открыты которые фоновая музыка ставится на паузу (подбор по названиям классов)
-static char const* BLOCKERS[] = {
-    "SFXBrowser", "MusicBrowser", "CustomSongLayer", "SongSelectNode",
-    "SetupSongTriggerPopup", "SetupSFXPopup", "SongOptionsLayer"
-};
-
-class EditorMusic : public CCObject {
-public:
-    FMOD::Sound* m_sound = nullptr;
-    FMOD::Channel* m_channel = nullptr;
-    size_t m_index = 0;
-    bool m_started = false;
-    unsigned int m_lastMs = 0;
-    float m_clock = 0.f;
-    float m_levelMusicUntil = 0.f;
-    int m_currentId = 0;
-    std::string m_lastNote;
-
-    static EditorMusic* get() {
-        static EditorMusic* inst = nullptr;
-        if (!inst) {
-            inst = new EditorMusic();
-            inst->retain();
-        }
-        return inst;
-    }
-
-    void ensureStarted() {
-        if (m_started) return;
-        m_started = true;
-        // Интервал 0: проверка каждый кадр, пауза включается мгновенно
-        CCDirector::get()->getScheduler()->scheduleSelector(
-            schedule_selector(EditorMusic::tick), this, 0.f, false
-        );
-    }
-
-    // Показываем уведомление только когда состояние поменялось
-    void note(std::string const& msg) {
-        if (msg == m_lastNote) return;
-        m_lastNote = msg;
-        log::info("{}", msg);
-        if (!Mod::get()->getSettingValue<bool>("music-notices")) return;
-        Notification::create(msg, NotificationIcon::Info)->show();
-    }
-
-    std::vector<int> playlist() {
-        std::vector<int> ids;
-        for (int i = 1; i <= 5; i++) {
-            auto key = fmt::format("track-{}", i);
-            int64_t id = Mod::get()->getSettingValue<int64_t>(key);
-            if (id > 0) ids.push_back(static_cast<int>(id));
-        }
-        return ids;
-    }
-
-    void stopAll() {
-        if (m_channel) {
-            m_channel->stop();
-            m_channel = nullptr;
-        }
-        if (m_sound) {
-            m_sound->release();
-            m_sound = nullptr;
-        }
-        m_currentId = 0;
-    }
-
-    // Играет ли музыка уровня или превью трека: проверяем, бежит ли её время.
-    // Пауза включается сразу, а возвращаемся к своим трекам только после 0.3 с тишины.
-    bool levelMusicActive() {
-        auto audio = FMODAudioEngine::get();
-        if (!audio) return false;
-        unsigned int ms = audio->getMusicTimeMS(0);
-        if (ms != m_lastMs) {
-            m_lastMs = ms;
-            m_levelMusicUntil = m_clock + 0.3f;
-        }
-        return m_clock < m_levelMusicUntil;
-    }
-
-    std::string pauseReason(CCScene* scene, LevelEditorLayer* editor) {
-        // Тест уровня
-        if (static_cast<int>(editor->m_playbackMode) == 1) return "level test";
-
-        // Музыка уровня или превью другого трека
-        if (this->levelMusicActive()) return "level music or preview";
-
-        // Открыт выбор треков или SFX
-        auto children = scene->getChildren();
-        if (children) {
-            for (auto node : CCArrayExt<CCNode*>(children)) {
-                if (!node) continue;
-                char const* name = typeid(*node).name();
-                for (auto part : BLOCKERS) {
-                    if (std::strstr(name, part)) return "song or SFX menu";
-                }
-            }
-        }
-        return "";
-    }
-
-    void playNext(std::vector<int> const& ids) {
-        auto audio = FMODAudioEngine::get();
-        if (!audio || !audio->m_system || ids.empty()) return;
-
-        float vol = static_cast<float>(Mod::get()->getSettingValue<int64_t>("music-volume")) / 100.f;
-
-        for (size_t tries = 0; tries < ids.size(); tries++) {
-            int id = ids[m_index % ids.size()];
-            m_index = (m_index + 1) % ids.size();
-
-            std::string path = std::string(MusicDownloadManager::sharedState()->pathForSong(id));
-            if (!std::filesystem::exists(path)) {
-                this->note(fmt::format("Editor music: song {} is not downloaded", id));
-                continue;
-            }
-
-            this->stopAll();
-            if (audio->m_system->createStream(path.c_str(), FMOD_DEFAULT, nullptr, &m_sound) != FMOD_OK) {
-                m_sound = nullptr;
-                this->note(fmt::format("Editor music: cannot open song {}", id));
-                continue;
-            }
-            if (audio->m_system->playSound(m_sound, nullptr, false, &m_channel) != FMOD_OK) {
-                this->stopAll();
-                this->note(fmt::format("Editor music: cannot play song {}", id));
-                continue;
-            }
-            m_channel->setVolume(vol);
-            m_currentId = id;
-            this->note(fmt::format("Editor music: playing song {}", id));
-            return;
-        }
-    }
-
-    void tick(float dt) {
-        m_clock += dt;
-
-        auto scene = CCDirector::get()->getRunningScene();
-        LevelEditorLayer* editor = scene ? scene->getChildByType<LevelEditorLayer>(0) : nullptr;
-
-        if (!editor) {
-            this->stopAll();
-            m_lastNote.clear();
-            return;
-        }
-
-        if (!Mod::get()->getSettingValue<bool>("music-enabled")) {
-            this->stopAll();
-            return;
-        }
-
-        auto ids = this->playlist();
-        if (ids.empty()) {
-            this->stopAll();
-            this->note("Editor music: no tracks set (open the Music menu in the editor)");
-            return;
-        }
-
-        std::string reason = this->pauseReason(scene, editor);
-
-        bool playing = false;
-        if (m_channel) {
-            if (m_channel->isPlaying(&playing) != FMOD_OK) {
-                playing = false;
-                m_channel = nullptr;
-            }
-        }
-
-        if (!playing) {
-            if (reason.empty()) this->playNext(ids); // следующий трек по очереди
-            return;
-        }
-
-        float vol = static_cast<float>(Mod::get()->getSettingValue<int64_t>("music-volume")) / 100.f;
-        m_channel->setVolume(vol);
-
-        bool wasPaused = false;
-        m_channel->getPaused(&wasPaused);
-        bool shouldPause = !reason.empty();
-        m_channel->setPaused(shouldPause);
-
-        if (shouldPause && !wasPaused) {
-            this->note(fmt::format("Editor music: paused ({})", reason));
-        } else if (!shouldPause && wasPaused) {
-            this->note(fmt::format("Editor music: playing song {}", m_currentId));
-        }
     }
 };
 
