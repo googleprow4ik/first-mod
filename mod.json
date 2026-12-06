@@ -8,9 +8,9 @@
     },
     "id": "glittergmd.better-creators",
     "name": "Better Creators",
-    "version": "v1.0.3",
+    "version": "v1.0.4",
     "developer": "glittergmd",
-    "description": "Better tools for creators: stats in the profile",
+    "description": "Better tools for creators: profile stats and editor background music",
     "dependencies": {
         "geode.node-ids": ">=v1.23.3"
     },
@@ -30,6 +30,60 @@
             "default": 5,
             "min": -160,
             "max": 160
+        },
+        "music-enabled": {
+            "type": "bool",
+            "name": "Editor background music",
+            "description": "Play your tracks in the background while you build.",
+            "default": true
+        },
+        "music-volume": {
+            "type": "int",
+            "name": "Music volume",
+            "description": "Volume of the background music, 0 to 100.",
+            "default": 40,
+            "min": 0,
+            "max": 100
+        },
+        "track-1": {
+            "type": "int",
+            "name": "Track 1 (song ID)",
+            "description": "ID of a song that is already downloaded in your game. 0 means empty.",
+            "default": 0,
+            "min": 0,
+            "max": 999999999
+        },
+        "track-2": {
+            "type": "int",
+            "name": "Track 2 (song ID)",
+            "description": "ID of a song that is already downloaded in your game. 0 means empty.",
+            "default": 0,
+            "min": 0,
+            "max": 999999999
+        },
+        "track-3": {
+            "type": "int",
+            "name": "Track 3 (song ID)",
+            "description": "ID of a song that is already downloaded in your game. 0 means empty.",
+            "default": 0,
+            "min": 0,
+            "max": 999999999
+        },
+        "track-4": {
+            "type": "int",
+            "name": "Track 4 (song ID)",
+            "description": "ID of a song that is already downloaded in your game. 0 means empty.",
+            "default": 0,
+            "min": 0,
+            "max": 999999999
+        },
+        "track-5": {
+            "type": "int",
+            "name": "Track 5 (song ID)",
+            "description": "ID of a song that is already downloaded in your game. 0 means empty.",
+            "default": 0,
+            "min": 0,
+            "max": 999999999
         }
     }
 }
