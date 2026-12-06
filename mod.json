@@ -8,7 +8,7 @@
     },
     "id": "glittergmd.better-creators",
     "name": "Better Creators",
-    "version": "v1.0.4",
+    "version": "v1.0.5",
     "developer": "glittergmd",
     "description": "Better tools for creators: profile stats and editor background music",
     "dependencies": {
@@ -37,12 +37,34 @@
             "description": "Play your tracks in the background while you build.",
             "default": true
         },
+        "music-notices": {
+            "type": "bool",
+            "name": "Music notifications",
+            "description": "Show small notifications when the music starts, pauses or fails.",
+            "default": true
+        },
         "music-volume": {
             "type": "int",
             "name": "Music volume",
             "description": "Volume of the background music, 0 to 100.",
             "default": 40,
             "min": 0,
+            "max": 100
+        },
+        "music-button-x": {
+            "type": "int",
+            "name": "Music button X offset",
+            "description": "Move the Music button in the editor left (-) or right (+). Reopen the editor to apply.",
+            "default": 0,
+            "min": -400,
+            "max": 400
+        },
+        "music-button-y": {
+            "type": "int",
+            "name": "Music button Y offset",
+            "description": "Move the Music button in the editor down (-) or up (+). Reopen the editor to apply.",
+            "default": 0,
+            "min": -300,
             "max": 100
         },
         "track-1": {
