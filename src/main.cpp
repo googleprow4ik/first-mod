@@ -15,6 +15,7 @@ struct CreatorStats {
 };
 
 static std::map<int, CreatorStats> s_cache;
+static std::map<int, bool> s_loading;
 
 // Работает и с обычным int, и с защищённым значением (у него есть .value())
 template <class T>
@@ -23,11 +24,26 @@ static int asInt(T& v) {
     else return static_cast<int>(v);
 }
 
-static std::string statsText(CreatorStats const& s) {
-    return fmt::format(
-        "Levels: {}{}  Downloads: {}  Likes: {}  Rated: {}  CP: {}",
-        s.levels, s.capped ? "+" : "", s.downloads, s.likes, s.rated, s.cp
+static std::string shortNum(int n) {
+    if (n >= 1000000) return fmt::format("{:.1f}M", n / 1000000.0);
+    if (n >= 10000) return fmt::format("{:.1f}K", n / 1000.0);
+    return std::to_string(n);
+}
+
+static void showStats(std::string const& name, CreatorStats const& s) {
+    std::string body = fmt::format(
+        "<cy>Levels:</c> {}{}\n"
+        "<cl>Downloads:</c> {}\n"
+        "<cr>Likes:</c> {}\n"
+        "<co>Rated levels:</c> {}\n"
+        "<cg>Creator points:</c> {}",
+        s.levels, s.capped ? "+" : "",
+        shortNum(s.downloads), shortNum(s.likes), s.rated, s.cp
     );
+    if (s.capped) body += "\n\n<cb>Only the first 100 levels are counted.</c>";
+
+    std::string title = fmt::format("{} - creator stats", name);
+    FLAlertLayer::create(title.c_str(), body, "OK")->show();
 }
 
 class StatsFetcher : public CCObject, public LevelManagerDelegate {
@@ -36,16 +52,19 @@ public:
     int m_page = 0;
     bool m_waiting = false;
     CreatorStats m_stats;
-    Ref<CCLabelBMFont> m_label;
+    Ref<CCNode> m_owner;
     LevelManagerDelegate* m_prev = nullptr;
     static constexpr int MAX_PAGES = 10;
 
-    static void begin(int userID, CCLabelBMFont* label) {
+    static void begin(int userID, CCNode* owner) {
+        if (s_loading[userID]) return;
+        s_loading[userID] = true;
+
         auto f = new StatsFetcher();
         f->autorelease();
         f->retain();
         f->m_userID = userID;
-        f->m_label = label;
+        f->m_owner = owner;
         f->request();
     }
 
@@ -64,14 +83,19 @@ public:
         GameLevelManager::get()->m_levelManagerDelegate = m_prev;
     }
 
+    void stop() {
+        s_loading[m_userID] = false;
+        this->release();
+    }
+
     void handle(CCArray* levels) {
         if (!m_waiting) return;
         m_waiting = false;
         this->restoreDelegate();
 
         // Профиль закрыли, дальше не грузим
-        if (!m_label || !m_label->getParent()) {
-            this->release();
+        if (!m_owner || !m_owner->getParent()) {
+            this->stop();
             return;
         }
 
@@ -100,18 +124,14 @@ public:
 
         m_stats.capped = (n >= 10);
         s_cache[m_userID] = m_stats;
-        m_label->setString(statsText(m_stats).c_str());
-        this->release();
+        this->stop();
     }
 
     void fail() {
         if (!m_waiting) return;
         m_waiting = false;
         this->restoreDelegate();
-        if (m_label && m_label->getParent()) {
-            m_label->setString("Creator stats unavailable");
-        }
-        this->release();
+        this->stop();
     }
 
     void loadLevelsFinished(CCArray* levels, char const*) override { this->handle(levels); }
@@ -121,33 +141,75 @@ public:
 };
 
 class $modify(BCProfilePage, ProfilePage) {
+    struct Fields {
+        int userID = 0;
+        std::string name;
+    };
+
     void loadPageFromUserInfo(GJUserScore* score) {
         ProfilePage::loadPageFromUserInfo(score);
         if (!score || !m_mainLayer) return;
 
-        if (auto old = m_mainLayer->getChildByID("better-creators-stats")) {
-            old->removeFromParent();
-        }
-
-        auto winSize = CCDirector::get()->getWinSize();
-        auto label = CCLabelBMFont::create("Loading creator stats...", "chatFont.fnt");
-        label->setScale(0.6f);
-        label->setPosition({winSize.width / 2.f, winSize.height / 2.f - 118.f});
-        label->setID("better-creators-stats");
-        m_mainLayer->addChild(label, 10);
-
         int userID = score->m_userID;
-        if (userID <= 0) {
-            label->setString("Creator stats unavailable");
+        if (userID <= 0) return;
+
+        m_fields->userID = userID;
+        m_fields->name = std::string(score->m_userName);
+
+        this->addStatsButton();
+
+        if (s_cache.find(userID) == s_cache.end()) {
+            StatsFetcher::begin(userID, this);
+        }
+    }
+
+    void addStatsButton() {
+        if (m_mainLayer->getChildByIDRecursive("better-creators-btn")) return;
+
+        CCNode* spr = nullptr;
+        if (CCSpriteFrameCache::sharedSpriteFrameCache()->spriteFrameByName("GJ_statsBtn_001.png")) {
+            auto img = CCSprite::createWithSpriteFrameName("GJ_statsBtn_001.png");
+            img->setScale(34.f / img->getContentSize().height);
+            spr = img;
+        } else {
+            spr = ButtonSprite::create("Stats");
+        }
+
+        auto btn = CCMenuItemSpriteExtra::create(
+            spr, this, menu_selector(BCProfilePage::onStats)
+        );
+        btn->setID("better-creators-btn");
+
+        // Кладём кнопку в левую колонку профиля: игра сама расставит её без перекрытия
+        auto leftMenu = typeinfo_cast<CCMenu*>(m_mainLayer->getChildByIDRecursive("left-menu"));
+        if (leftMenu) {
+            leftMenu->addChild(btn);
+            leftMenu->updateLayout();
             return;
         }
 
-        auto it = s_cache.find(userID);
-        if (it != s_cache.end()) {
-            label->setString(statsText(it->second).c_str());
+        // Запасной вариант: отдельное меню левее окна профиля
+        auto winSize = CCDirector::get()->getWinSize();
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        btn->setPosition({winSize.width / 2.f - 250.f, winSize.height / 2.f + 40.f});
+        menu->addChild(btn);
+        m_mainLayer->addChild(menu, 10);
+    }
+
+    void onStats(CCObject*) {
+        auto it = s_cache.find(m_fields->userID);
+        if (it == s_cache.end()) {
+            Notification::create(
+                "Loading creator stats... try again in a moment",
+                NotificationIcon::Loading
+            )->show();
+            if (m_fields->userID > 0) StatsFetcher::begin(m_fields->userID, this);
             return;
         }
-
+        showStats(m_fields->name, it->second);
+    }
+};
         StatsFetcher::begin(userID, label);
     }
 };
