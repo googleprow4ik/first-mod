@@ -44,12 +44,14 @@ static CCNode* makeIcon(char const* frame, float height) {
 
 // Смайлик сложности N/A со звёздочкой снизу. tier: 0 рейт, 1 featured, 2 epic, 3 legendary, 4 mythic
 static CCNode* makeRatingIcon(int tier) {
-    float faceH = 13.f;
+    float faceH = 8.5f;
+    float glowH = 15.f;
+
     auto face = makeIcon("diffIcon_00_btn_001.png", faceH);
     if (!face) return nullptr;
 
     auto holder = CCNode::create();
-    holder->setContentSize(CCSize{faceH, faceH});
+    holder->setContentSize(CCSize{tier > 0 ? glowH : faceH + 2.f, glowH});
 
     char const* glowFrames[] = {
         nullptr,
@@ -59,19 +61,19 @@ static CCNode* makeRatingIcon(int tier) {
         "GJ_epicCoin3_001.png"
     };
     if (tier > 0 && tier <= 4) {
-        if (auto glow = makeIcon(glowFrames[tier], faceH * 1.35f)) {
+        if (auto glow = makeIcon(glowFrames[tier], glowH)) {
             glow->setPosition({0.f, 1.f});
             holder->addChild(glow, 0);
         }
     }
 
-    face->setPosition({0.f, 1.5f});
+    face->setPosition({0.f, 2.5f});
     holder->addChild(face, 1);
 
-    CCNode* star = makeIcon("star_small01_001.png", 5.f);
-    if (!star) star = makeIcon("GJ_starsIcon_001.png", 5.f);
+    CCNode* star = makeIcon("star_small01_001.png", 4.5f);
+    if (!star) star = makeIcon("GJ_starsIcon_001.png", 4.5f);
     if (star) {
-        star->setPosition({0.f, -6.5f});
+        star->setPosition({0.f, -5.5f});
         holder->addChild(star, 2);
     }
     return holder;
@@ -271,8 +273,15 @@ public:
         if (!m_waiting) return;
         m_waiting = false;
         this->restoreDelegate();
+
         if (m_box && m_box->getParent()) {
-            fillMessage(m_box, "Creator stats unavailable");
+            if (m_stats.levels > 0) {
+                // Следующая страница пустая или сервер отказал: показываем то, что уже собрали
+                s_cache[m_userID] = m_stats;
+                fillStatsBox(m_box, m_stats);
+            } else {
+                fillMessage(m_box, "No levels found");
+            }
         }
         this->release();
     }
@@ -303,7 +312,7 @@ class $modify(BCProfilePage, ProfilePage) {
 
         int userID = score->m_userID;
         if (userID <= 0) {
-            fillMessage(box, "Creator stats unavailable");
+            fillMessage(box, "No user ID for stats");
             return;
         }
 
