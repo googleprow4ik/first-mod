@@ -13,5 +13,23 @@
     "description": "Better tools for creators: stats in the profile",
     "dependencies": {
         "geode.node-ids": ">=v1.23.3"
+    },
+    "settings": {
+        "offset-x": {
+            "type": "int",
+            "name": "Stats X offset",
+            "description": "Move the stats bar left (-) or right (+).",
+            "default": 0,
+            "min": -250,
+            "max": 250
+        },
+        "offset-y": {
+            "type": "int",
+            "name": "Stats Y offset",
+            "description": "Move the stats bar down (-) or up (+).",
+            "default": -100,
+            "min": -160,
+            "max": 160
+        }
     }
 }
