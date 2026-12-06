@@ -6,11 +6,11 @@
         "mac": "2.2091",
         "ios": "2.2091"
     },
-    "id": "googleprow4ik.firstmod",
-    "name": "My First Mod",
+    "id": "glittergmd.better-creators",
+    "name": "Better Creators",
     "version": "v1.0.0",
-    "developer": "googleprow4ik",
-    "description": "My first Geode mod",
+    "developer": "glittergmd",
+    "description": "Better tools for creators: stats in the profile",
     "dependencies": {
         "geode.node-ids": ">=v1.23.3"
     }
