@@ -1,5 +1,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/ProfilePage.hpp>
+#include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
@@ -192,11 +194,12 @@ class StatsFetcher : public CCObject, public LevelManagerDelegate {
 public:
     int m_userID = 0;
     int m_page = 0;
+    int m_total = 0; // точное число уровней из ответа сервера
     bool m_waiting = false;
     CreatorStats m_stats;
     Ref<CCNode> m_box;
     LevelManagerDelegate* m_prev = nullptr;
-    static constexpr int MAX_PAGES = 10;
+    static constexpr int MAX_PAGES = 100; // до 1000 уровней
 
     static void begin(int userID, CCNode* box) {
         auto f = new StatsFetcher();
@@ -258,12 +261,25 @@ public:
         }
 
         m_page++;
-        if (n >= 10 && m_page < MAX_PAGES) {
+        bool more = n >= 10 && m_page < MAX_PAGES &&
+                    (m_total <= 0 || m_stats.levels < m_total);
+        if (more) {
+            std::string msg = m_total > 0
+                ? fmt::format("Loading creator stats... {}/{}", m_stats.levels, m_total)
+                : fmt::format("Loading creator stats... {}", m_stats.levels);
+            fillMessage(m_box, msg.c_str());
             this->request();
             return;
         }
 
-        m_stats.capped = (n >= 10);
+        if (m_total > 0) {
+            // Точное число уровней берём у сервера
+            m_stats.levels = std::max(m_stats.levels, m_total);
+            m_stats.capped = false;
+        } else {
+            m_stats.capped = (n >= 10);
+        }
+
         s_cache[m_userID] = m_stats;
         fillStatsBox(m_box, m_stats);
         this->release();
@@ -277,6 +293,7 @@ public:
         if (m_box && m_box->getParent()) {
             if (m_stats.levels > 0) {
                 // Следующая страница пустая или сервер отказал: показываем то, что уже собрали
+                if (m_total > 0) m_stats.levels = std::max(m_stats.levels, m_total);
                 s_cache[m_userID] = m_stats;
                 fillStatsBox(m_box, m_stats);
             } else {
@@ -284,6 +301,13 @@ public:
             }
         }
         this->release();
+    }
+
+    // Сервер присылает строку вида "всего:смещение:размер страницы"
+    void setupPageInfo(gd::string info, char const*) override {
+        std::string s = std::string(info);
+        int total = std::atoi(s.substr(0, s.find(':')).c_str());
+        if (total > 0) m_total = total;
     }
 
     void loadLevelsFinished(CCArray* levels, char const*) override { this->handle(levels); }
@@ -323,6 +347,9 @@ class $modify(BCProfilePage, ProfilePage) {
         }
 
         fillMessage(box, "Loading creator stats...");
+        StatsFetcher::begin(userID, box);
+    }
+};
         StatsFetcher::begin(userID, box);
     }
 };
