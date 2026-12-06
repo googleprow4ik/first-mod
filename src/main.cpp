@@ -317,6 +317,3 @@ class $modify(BCProfilePage, ProfilePage) {
         StatsFetcher::begin(userID, box);
     }
 };
-        StatsFetcher::begin(userID, box);
-    }
-};
