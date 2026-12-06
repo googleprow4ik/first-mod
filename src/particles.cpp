@@ -2,6 +2,7 @@
 #include <Geode/modify/CreateParticlePopup.hpp>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -295,35 +296,150 @@ public:
     }
 };
 
-// ---------- Кнопка и масштаб в окне партиклов ----------
+// ---------- Простой режим: прячем колонки "+-" ----------
+
+struct HiddenNode {
+    Ref<CCNode> node;
+    float scale;
+};
+
+static CCPoint worldPosOf(CCNode* n) {
+    auto p = n->getParent();
+    return p ? p->convertToWorldSpace(n->getPosition()) : n->getPosition();
+}
+
+// Ищем подписи "+-" и элементы управления (ползунки, поля, фоны полей).
+// Меню (кнопки и переключатели) не трогаем.
+static void gatherNodes(CCNode* node, std::vector<CCLabelBMFont*>& signs, std::vector<CCNode*>& controls) {
+    auto kids = node->getChildren();
+    if (!kids) return;
+    for (auto obj : CCArrayExt<CCNode*>(kids)) {
+        if (!obj) continue;
+        if (typeinfo_cast<CCMenu*>(obj)) continue;
+
+        if (auto label = typeinfo_cast<CCLabelBMFont*>(obj)) {
+            std::string s = label->getString();
+            if (s == "+-") signs.push_back(label);
+            continue;
+        }
+        if (typeinfo_cast<Slider*>(obj) || typeinfo_cast<CCTextInputNode*>(obj) ||
+            typeinfo_cast<CCScale9Sprite*>(obj)) {
+            controls.push_back(obj);
+            continue;
+        }
+        gatherNodes(obj, signs, controls);
+    }
+}
+
+// ---------- Кнопки и компактность в окне партиклов ----------
 
 class $modify(PresetParticlePopup, CreateParticlePopup) {
+    struct Fields {
+        std::vector<HiddenNode> hidden;
+        bool simple = false;
+        ButtonSprite* modeSpr = nullptr;
+    };
+
     bool init(ParticleGameObject* object, CCArray* objects, std::string str) {
         if (!CreateParticlePopup::init(object, objects, str)) return false;
+        if (!m_mainLayer) return true;
 
-        // Компактнее: уменьшаем всё окно
-        float scale = static_cast<float>(Mod::get()->getSettingValue<int64_t>("particle-popup-scale")) / 100.f;
-        if (m_mainLayer && scale < 0.99f) {
-            m_mainLayer->setScale(scale);
-        }
+        auto winSize = CCDirector::get()->getWinSize();
 
-        // Кнопка библиотеки пресетов
+        // Находим правые колонки "+-" (делаем до любых изменений размера)
+        this->collectVarianceNodes();
+
+        // Кнопки: Presets и Simple/Full на чёрном превью
         if (m_buttonMenu) {
-            auto winSize = CCDirector::get()->getWinSize();
             float offX = static_cast<float>(Mod::get()->getSettingValue<int64_t>("particle-button-x"));
             float offY = static_cast<float>(Mod::get()->getSettingValue<int64_t>("particle-button-y"));
 
             auto spr = ButtonSprite::create("Presets");
-            spr->setScale(0.5f);
+            spr->setScale(0.4f);
             auto btn = CCMenuItemSpriteExtra::create(
                 spr, this, menu_selector(PresetParticlePopup::onPresets)
             );
             CCPoint world = ccp(winSize.width / 2.f + offX, winSize.height / 2.f + offY);
             btn->setPosition(m_buttonMenu->convertToNodeSpace(world));
             m_buttonMenu->addChild(btn);
+
+            if (!m_fields->hidden.empty()) {
+                auto modeSpr = ButtonSprite::create("Full");
+                modeSpr->setScale(0.4f);
+                m_fields->modeSpr = modeSpr;
+                auto modeBtn = CCMenuItemSpriteExtra::create(
+                    modeSpr, this, menu_selector(PresetParticlePopup::onToggleMode)
+                );
+                CCPoint world2 = ccp(winSize.width / 2.f + offX + 52.f, winSize.height / 2.f + offY);
+                modeBtn->setPosition(m_buttonMenu->convertToNodeSpace(world2));
+                m_buttonMenu->addChild(modeBtn);
+            }
+        }
+
+        bool startSimple = Mod::get()->getSettingValue<bool>("particle-simple-default");
+        this->applySimple(startSimple && !m_fields->hidden.empty());
+
+        // Компактнее: уменьшаем окно вокруг центра экрана.
+        // Масштабируем каждый элемент отдельно, чтобы анимация появления окна не сбросила размер.
+        float scale = static_cast<float>(Mod::get()->getSettingValue<int64_t>("particle-popup-scale")) / 100.f;
+        if (scale < 0.99f) {
+            CCPoint center = ccp(winSize.width / 2.f, winSize.height / 2.f);
+            auto kids = m_mainLayer->getChildren();
+            if (kids) {
+                for (auto child : CCArrayExt<CCNode*>(kids)) {
+                    if (!child) continue;
+                    child->setScale(child->getScale() * scale);
+                    CCPoint p = child->getPosition();
+                    child->setPosition({
+                        center.x + (p.x - center.x) * scale,
+                        center.y + (p.y - center.y) * scale
+                    });
+                }
+            }
         }
 
         return true;
+    }
+
+    void collectVarianceNodes() {
+        std::vector<CCLabelBMFont*> signs;
+        std::vector<CCNode*> controls;
+        gatherNodes(m_mainLayer, signs, controls);
+        if (signs.empty()) return;
+
+        float centerX = CCDirector::get()->getWinSize().width / 2.f;
+
+        std::vector<float> rows;
+        for (auto s : signs) rows.push_back(worldPosOf(s).y);
+
+        auto consider = [&](CCNode* n) {
+            CCPoint pos = worldPosOf(n);
+            if (pos.x - centerX < 75.f) return; // только правая колонка
+            for (float y : rows) {
+                if (std::fabs(pos.y - y) < 3.5f) {
+                    m_fields->hidden.push_back({ n, n->getScale() });
+                    return;
+                }
+            }
+        };
+
+        for (auto s : signs) consider(s);
+        for (auto c : controls) consider(c);
+    }
+
+    void applySimple(bool on) {
+        m_fields->simple = on;
+        for (auto& h : m_fields->hidden) {
+            // Почти ноль вместо нуля, чтобы не ломать расчёт касаний
+            h.node->setScale(on ? 0.0001f : h.scale);
+        }
+        if (m_fields->modeSpr) {
+            m_fields->modeSpr->setString(on ? "Full" : "Simple");
+        }
+    }
+
+    void onToggleMode(CCObject*) {
+        this->applySimple(!m_fields->simple);
     }
 
     void onPresets(CCObject*) {
