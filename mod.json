@@ -8,9 +8,9 @@
     },
     "id": "glittergmd.better-creators",
     "name": "Better Creators",
-    "version": "v1.0.6",
+    "version": "v1.0.7",
     "developer": "glittergmd",
-    "description": "Better tools for creators: profile stats, editor music and particle presets",
+    "description": "Better tools for creators: profile stats, editor music, particle presets and song search",
     "dependencies": {
         "geode.node-ids": ">=v1.23.3"
     },
@@ -71,7 +71,7 @@
             "type": "int",
             "name": "Presets button X offset",
             "description": "Position of the Presets button in the particle window, from the screen center. Reopen the window to apply.",
-            "default": 150,
+            "default": -180,
             "min": -400,
             "max": 400
         },
@@ -79,7 +79,7 @@
             "type": "int",
             "name": "Presets button Y offset",
             "description": "Position of the Presets button in the particle window, from the screen center. Reopen the window to apply.",
-            "default": 135,
+            "default": -133,
             "min": -300,
             "max": 300
         },
@@ -87,9 +87,31 @@
             "type": "int",
             "name": "Particle window size, %",
             "description": "Make the particle window smaller. 100 means default. Reopen the window to apply.",
-            "default": 100,
+            "default": 85,
             "min": 60,
             "max": 100
+        },
+        "particle-simple-default": {
+            "type": "bool",
+            "name": "Particle window starts in Simple mode",
+            "description": "Hide the +- columns by default. You can switch with the Simple/Full button.",
+            "default": true
+        },
+        "songs-search-x": {
+            "type": "int",
+            "name": "Song search button X offset",
+            "description": "Position of the Search button on the Downloaded Songs screen, from the screen center.",
+            "default": 240,
+            "min": -400,
+            "max": 400
+        },
+        "songs-search-y": {
+            "type": "int",
+            "name": "Song search button Y offset",
+            "description": "Position of the Search button on the Downloaded Songs screen, from the screen center.",
+            "default": 70,
+            "min": -300,
+            "max": 300
         },
         "track-1": {
             "type": "int",
