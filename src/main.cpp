@@ -2,6 +2,7 @@
 #include <Geode/modify/ProfilePage.hpp>
 #include <map>
 #include <string>
+#include <vector>
 
 using namespace geode::prelude;
 
@@ -15,7 +16,6 @@ struct CreatorStats {
 };
 
 static std::map<int, CreatorStats> s_cache;
-static std::map<int, bool> s_loading;
 
 // Работает и с обычным int, и с защищённым значением (у него есть .value())
 template <class T>
@@ -30,20 +30,81 @@ static std::string shortNum(int n) {
     return std::to_string(n);
 }
 
-static void showStats(std::string const& name, CreatorStats const& s) {
-    std::string body = fmt::format(
-        "<cy>Levels:</c> {}{}\n"
-        "<cl>Downloads:</c> {}\n"
-        "<cr>Likes:</c> {}\n"
-        "<co>Rated levels:</c> {}\n"
-        "<cg>Creator points:</c> {}",
-        s.levels, s.capped ? "+" : "",
-        shortNum(s.downloads), shortNum(s.likes), s.rated, s.cp
-    );
-    if (s.capped) body += "\n\n<cb>Only the first 100 levels are counted.</c>";
+static CCNode* makeIcon(char const* frame, float height) {
+    if (!CCSpriteFrameCache::sharedSpriteFrameCache()->spriteFrameByName(frame)) return nullptr;
+    auto spr = CCSprite::createWithSpriteFrameName(frame);
+    if (!spr) return nullptr;
+    spr->setScale(height / spr->getContentSize().height);
+    return spr;
+}
 
-    std::string title = fmt::format("{} - creator stats", name);
-    FLAlertLayer::create(title.c_str(), body, "OK")->show();
+static void fillMessage(CCNode* box, char const* msg) {
+    box->removeAllChildren();
+    auto label = CCLabelBMFont::create(msg, "bigFont.fnt");
+    label->setScale(0.3f);
+    label->setOpacity(200);
+    box->addChild(label);
+}
+
+struct StatItem {
+    char const* icon;
+    std::string text;
+    ccColor3B color;
+};
+
+static void fillStatsBox(CCNode* box, CreatorStats const& s) {
+    box->removeAllChildren();
+
+    std::vector<StatItem> items = {
+        { nullptr, fmt::format("{}{} lvls", s.levels, s.capped ? "+" : ""), ccColor3B{255, 255, 255} },
+        { "GJ_downloadsIcon_001.png", shortNum(s.downloads), ccColor3B{90, 200, 255} },
+        { "GJ_likesIcon_001.png", shortNum(s.likes), ccColor3B{255, 120, 160} },
+        { "GJ_starsIcon_001.png", std::to_string(s.rated), ccColor3B{255, 220, 60} },
+        { "GJ_hammerIcon_001.png", std::to_string(s.cp), ccColor3B{255, 170, 40} },
+    };
+
+    float gap = 12.f;
+    float iconH = 11.f;
+
+    struct Built {
+        CCNode* icon;
+        CCLabelBMFont* label;
+    };
+    std::vector<Built> built;
+    float total = 0.f;
+
+    for (auto& it : items) {
+        auto label = CCLabelBMFont::create(it.text.c_str(), "bigFont.fnt");
+        label->setScale(0.3f);
+        label->setColor(it.color);
+        CCNode* icon = it.icon ? makeIcon(it.icon, iconH) : nullptr;
+
+        float lw = label->getContentSize().width * label->getScale();
+        float iw = icon ? icon->getContentSize().width * icon->getScale() + 3.f : 0.f;
+        built.push_back({ icon, label });
+        total += iw + lw;
+    }
+    total += gap * static_cast<float>(built.size() - 1);
+
+    auto bg = CCScale9Sprite::create("square02b_001.png", CCRect{0.f, 0.f, 80.f, 80.f});
+    bg->setContentSize(CCSize{total + 18.f, 18.f});
+    bg->setColor(ccColor3B{0, 0, 0});
+    bg->setOpacity(120);
+    box->addChild(bg, -1);
+
+    float x = -total / 2.f;
+    for (auto& b : built) {
+        if (b.icon) {
+            float iw = b.icon->getContentSize().width * b.icon->getScale();
+            b.icon->setPosition({x + iw / 2.f, 0.f});
+            box->addChild(b.icon);
+            x += iw + 3.f;
+        }
+        b.label->setAnchorPoint({0.f, 0.5f});
+        b.label->setPosition({x, 0.f});
+        box->addChild(b.label);
+        x += b.label->getContentSize().width * b.label->getScale() + gap;
+    }
 }
 
 class StatsFetcher : public CCObject, public LevelManagerDelegate {
@@ -52,19 +113,16 @@ public:
     int m_page = 0;
     bool m_waiting = false;
     CreatorStats m_stats;
-    Ref<CCNode> m_owner;
+    Ref<CCNode> m_box;
     LevelManagerDelegate* m_prev = nullptr;
     static constexpr int MAX_PAGES = 10;
 
-    static void begin(int userID, CCNode* owner) {
-        if (s_loading[userID]) return;
-        s_loading[userID] = true;
-
+    static void begin(int userID, CCNode* box) {
         auto f = new StatsFetcher();
         f->autorelease();
         f->retain();
         f->m_userID = userID;
-        f->m_owner = owner;
+        f->m_box = box;
         f->request();
     }
 
@@ -83,19 +141,14 @@ public:
         GameLevelManager::get()->m_levelManagerDelegate = m_prev;
     }
 
-    void stop() {
-        s_loading[m_userID] = false;
-        this->release();
-    }
-
     void handle(CCArray* levels) {
         if (!m_waiting) return;
         m_waiting = false;
         this->restoreDelegate();
 
         // Профиль закрыли, дальше не грузим
-        if (!m_owner || !m_owner->getParent()) {
-            this->stop();
+        if (!m_box || !m_box->getParent()) {
+            this->release();
             return;
         }
 
@@ -124,14 +177,18 @@ public:
 
         m_stats.capped = (n >= 10);
         s_cache[m_userID] = m_stats;
-        this->stop();
+        fillStatsBox(m_box, m_stats);
+        this->release();
     }
 
     void fail() {
         if (!m_waiting) return;
         m_waiting = false;
         this->restoreDelegate();
-        this->stop();
+        if (m_box && m_box->getParent()) {
+            fillMessage(m_box, "Creator stats unavailable");
+        }
+        this->release();
     }
 
     void loadLevelsFinished(CCArray* levels, char const*) override { this->handle(levels); }
@@ -141,75 +198,36 @@ public:
 };
 
 class $modify(BCProfilePage, ProfilePage) {
-    struct Fields {
-        int userID = 0;
-        std::string name;
-    };
-
     void loadPageFromUserInfo(GJUserScore* score) {
         ProfilePage::loadPageFromUserInfo(score);
         if (!score || !m_mainLayer) return;
 
-        int userID = score->m_userID;
-        if (userID <= 0) return;
-
-        m_fields->userID = userID;
-        m_fields->name = std::string(score->m_userName);
-
-        this->addStatsButton();
-
-        if (s_cache.find(userID) == s_cache.end()) {
-            StatsFetcher::begin(userID, this);
-        }
-    }
-
-    void addStatsButton() {
-        if (m_mainLayer->getChildByIDRecursive("better-creators-btn")) return;
-
-        CCNode* spr = nullptr;
-        if (CCSpriteFrameCache::sharedSpriteFrameCache()->spriteFrameByName("GJ_statsBtn_001.png")) {
-            auto img = CCSprite::createWithSpriteFrameName("GJ_statsBtn_001.png");
-            img->setScale(34.f / img->getContentSize().height);
-            spr = img;
-        } else {
-            spr = ButtonSprite::create("Stats");
+        if (auto old = m_mainLayer->getChildByID("better-creators-stats")) {
+            old->removeFromParent();
         }
 
-        auto btn = CCMenuItemSpriteExtra::create(
-            spr, this, menu_selector(BCProfilePage::onStats)
-        );
-        btn->setID("better-creators-btn");
-
-        // Кладём кнопку в левую колонку профиля: игра сама расставит её без перекрытия
-        auto leftMenu = typeinfo_cast<CCMenu*>(m_mainLayer->getChildByIDRecursive("left-menu"));
-        if (leftMenu) {
-            leftMenu->addChild(btn);
-            leftMenu->updateLayout();
-            return;
-        }
-
-        // Запасной вариант: отдельное меню левее окна профиля
         auto winSize = CCDirector::get()->getWinSize();
-        auto menu = CCMenu::create();
-        menu->setPosition({0.f, 0.f});
-        btn->setPosition({winSize.width / 2.f - 250.f, winSize.height / 2.f + 40.f});
-        menu->addChild(btn);
-        m_mainLayer->addChild(menu, 10);
-    }
+        float offX = static_cast<float>(Mod::get()->getSettingValue<int64_t>("offset-x"));
+        float offY = static_cast<float>(Mod::get()->getSettingValue<int64_t>("offset-y"));
 
-    void onStats(CCObject*) {
-        auto it = s_cache.find(m_fields->userID);
-        if (it == s_cache.end()) {
-            Notification::create(
-                "Loading creator stats... try again in a moment",
-                NotificationIcon::Loading
-            )->show();
-            if (m_fields->userID > 0) StatsFetcher::begin(m_fields->userID, this);
+        auto box = CCNode::create();
+        box->setID("better-creators-stats");
+        box->setPosition({winSize.width / 2.f + offX, winSize.height / 2.f + offY});
+        m_mainLayer->addChild(box, 10);
+
+        int userID = score->m_userID;
+        if (userID <= 0) {
+            fillMessage(box, "Creator stats unavailable");
             return;
         }
-        showStats(m_fields->name, it->second);
-    }
-};
-        StatsFetcher::begin(userID, label);
+
+        auto it = s_cache.find(userID);
+        if (it != s_cache.end()) {
+            fillStatsBox(box, it->second);
+            return;
+        }
+
+        fillMessage(box, "Loading creator stats...");
+        StatsFetcher::begin(userID, box);
     }
 };
