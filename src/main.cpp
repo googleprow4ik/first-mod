@@ -18,7 +18,7 @@ static std::map<int, CreatorStats> s_cache;
 
 // Работает и с обычным int, и с защищённым значением (у него есть .value())
 template <class T>
-static int asInt(T const& v) {
+static int asInt(T& v) {
     if constexpr (requires { v.value(); }) return static_cast<int>(v.value());
     else return static_cast<int>(v);
 }
