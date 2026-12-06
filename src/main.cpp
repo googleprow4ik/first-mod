@@ -42,6 +42,41 @@ static CCNode* makeIcon(char const* frame, float height) {
     return spr;
 }
 
+// Смайлик сложности N/A со звёздочкой снизу. tier: 0 рейт, 1 featured, 2 epic, 3 legendary, 4 mythic
+static CCNode* makeRatingIcon(int tier) {
+    float faceH = 13.f;
+    auto face = makeIcon("diffIcon_00_btn_001.png", faceH);
+    if (!face) return nullptr;
+
+    auto holder = CCNode::create();
+    holder->setContentSize(CCSize{faceH, faceH});
+
+    char const* glowFrames[] = {
+        nullptr,
+        "GJ_featuredCoin_001.png",
+        "GJ_epicCoin_001.png",
+        "GJ_epicCoin2_001.png",
+        "GJ_epicCoin3_001.png"
+    };
+    if (tier > 0 && tier <= 4) {
+        if (auto glow = makeIcon(glowFrames[tier], faceH * 1.35f)) {
+            glow->setPosition({0.f, 1.f});
+            holder->addChild(glow, 0);
+        }
+    }
+
+    face->setPosition({0.f, 1.5f});
+    holder->addChild(face, 1);
+
+    CCNode* star = makeIcon("star_small01_001.png", 5.f);
+    if (!star) star = makeIcon("GJ_starsIcon_001.png", 5.f);
+    if (star) {
+        star->setPosition({0.f, -6.5f});
+        holder->addChild(star, 2);
+    }
+    return holder;
+}
+
 // Скруглённая подложка. Рисуется крупнее и уменьшается, чтобы углы были мелкими
 static CCNode* makeBg(float w, float h, ccColor3B color, GLubyte opacity) {
     float k = 3.f;
@@ -68,6 +103,7 @@ static void fillMessage(CCNode* box, char const* msg) {
 
 struct StatItem {
     char const* icon;
+    int tier; // -1 это обычный значок, 0..4 это рейт и оценки
     char const* fallback;
     std::string text;
     ccColor3B color;
@@ -77,20 +113,21 @@ static void fillStatsBox(CCNode* box, CreatorStats const& s) {
     box->removeAllChildren();
 
     std::vector<StatItem> items;
-    items.push_back({ nullptr, "", fmt::format("{}{} lvls", s.levels, s.capped ? "+" : ""), ccColor3B{255, 255, 255} });
-    items.push_back({ "GJ_downloadsIcon_001.png", "DL", shortNum(s.downloads), ccColor3B{150, 225, 255} });
-    items.push_back({ "GJ_likesIcon_001.png", "Likes", shortNum(s.likes), ccColor3B{255, 170, 200} });
-    items.push_back({ "GJ_starsIcon_001.png", "Stars", shortNum(s.stars), ccColor3B{255, 235, 90} });
+    items.push_back({ nullptr, -1, "", fmt::format("{}{} lvls", s.levels, s.capped ? "+" : ""), ccColor3B{255, 255, 255} });
+    items.push_back({ "GJ_downloadsIcon_001.png", -1, "DL", shortNum(s.downloads), ccColor3B{150, 225, 255} });
+    items.push_back({ "GJ_likesIcon_001.png", -1, "Likes", shortNum(s.likes), ccColor3B{255, 170, 200} });
+    items.push_back({ "GJ_starsIcon_001.png", -1, "Stars", shortNum(s.stars), ccColor3B{255, 235, 90} });
 
     // Оценки показываем только если такие уровни есть
-    if (s.rated > 0) items.push_back({ nullptr, "Rate", std::to_string(s.rated), ccColor3B{255, 255, 255} });
-    if (s.featured > 0) items.push_back({ "GJ_featuredCoin_001.png", "Feat", std::to_string(s.featured), ccColor3B{255, 215, 80} });
-    if (s.epic > 0) items.push_back({ "GJ_epicCoin_001.png", "Epic", std::to_string(s.epic), ccColor3B{255, 160, 60} });
-    if (s.legendary > 0) items.push_back({ "GJ_epicCoin2_001.png", "Leg", std::to_string(s.legendary), ccColor3B{255, 110, 150} });
-    if (s.mythic > 0) items.push_back({ "GJ_epicCoin3_001.png", "Myth", std::to_string(s.mythic), ccColor3B{120, 230, 255} });
+    if (s.rated > 0) items.push_back({ nullptr, 0, "Rate", std::to_string(s.rated), ccColor3B{255, 255, 255} });
+    if (s.featured > 0) items.push_back({ nullptr, 1, "Feat", std::to_string(s.featured), ccColor3B{255, 215, 80} });
+    if (s.epic > 0) items.push_back({ nullptr, 2, "Epic", std::to_string(s.epic), ccColor3B{255, 160, 60} });
+    if (s.legendary > 0) items.push_back({ nullptr, 3, "Leg", std::to_string(s.legendary), ccColor3B{255, 110, 150} });
+    if (s.mythic > 0) items.push_back({ nullptr, 4, "Myth", std::to_string(s.mythic), ccColor3B{120, 230, 255} });
 
     float gap = 10.f;
     float iconH = 10.f;
+    bool tall = false;
 
     struct Built {
         CCNode* icon;
@@ -100,7 +137,13 @@ static void fillStatsBox(CCNode* box, CreatorStats const& s) {
     float total = 0.f;
 
     for (auto& it : items) {
-        CCNode* icon = it.icon ? makeIcon(it.icon, iconH) : nullptr;
+        CCNode* icon = nullptr;
+        if (it.tier >= 0) {
+            icon = makeRatingIcon(it.tier);
+            if (icon) tall = true;
+        } else if (it.icon) {
+            icon = makeIcon(it.icon, iconH);
+        }
 
         std::string t = it.text;
         if (!icon && it.fallback[0] != '\0') t = std::string(it.fallback) + " " + it.text;
@@ -136,9 +179,10 @@ static void fillStatsBox(CCNode* box, CreatorStats const& s) {
     float fit = (total + 16.f > maxW) ? (maxW - 16.f) / total : 1.f;
     content->setScale(fit);
     float bgW = total * fit + 16.f;
+    float barH = tall ? 22.f : 14.f;
 
-    box->addChild(makeBg(bgW + 3.f, 17.f, ccColor3B{60, 32, 14}, 230), -2);
-    box->addChild(makeBg(bgW, 14.f, ccColor3B{130, 74, 38}, 235), -1);
+    box->addChild(makeBg(bgW + 3.f, barH + 3.f, ccColor3B{60, 32, 14}, 230), -2);
+    box->addChild(makeBg(bgW, barH, ccColor3B{130, 74, 38}, 235), -1);
     box->addChild(content, 1);
 }
 
@@ -270,6 +314,9 @@ class $modify(BCProfilePage, ProfilePage) {
         }
 
         fillMessage(box, "Loading creator stats...");
+        StatsFetcher::begin(userID, box);
+    }
+};
         StatsFetcher::begin(userID, box);
     }
 };
