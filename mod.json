@@ -8,10 +8,28 @@
     },
     "id": "glittergmd.better-creators",
     "name": "Better Creators",
-    "version": "v1.0.1",
+    "version": "v1.0.2",
     "developer": "glittergmd",
-    "description": "Better tools for creators: stats button in the profile",
+    "description": "Better tools for creators: stats in the profile",
     "dependencies": {
         "geode.node-ids": ">=v1.23.3"
+    },
+    "settings": {
+        "offset-x": {
+            "type": "int",
+            "name": "Stats X offset",
+            "description": "Move the stats bar left (-) or right (+). Press Apply, then reopen the profile.",
+            "default": 0,
+            "min": -250,
+            "max": 250
+        },
+        "offset-y": {
+            "type": "int",
+            "name": "Stats Y offset",
+            "description": "Move the stats bar down (-) or up (+). Press Apply, then reopen the profile.",
+            "default": -128,
+            "min": -160,
+            "max": 160
+        }
     }
 }
