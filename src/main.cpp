@@ -1,121 +1,153 @@
 #include <Geode/Geode.hpp>
-#include <Geode/modify/ColorSelectPopup.hpp>
-#include <cstdio>
-#include <vector>
+#include <Geode/modify/ProfilePage.hpp>
+#include <map>
 #include <string>
 
 using namespace geode::prelude;
 
-static std::vector<std::string> const PRESETS = {
-    "ff0000", "ff7f00", "ffff00", "7fff00", "00ff00",
-    "00ff7f", "00ffff", "007fff", "0000ff", "7f00ff",
-    "ff00ff", "ff007f", "ffffff", "d9d9d9", "a6a6a6",
-    "7f7f7f", "595959", "333333", "1a1a1a", "000000"
+struct CreatorStats {
+    int levels = 0;
+    int downloads = 0;
+    int likes = 0;
+    int rated = 0;
+    int cp = 0;
+    bool capped = false;
 };
 
-static ccColor3B hexToColor(std::string const& hex) {
-    unsigned int r = 255, g = 255, b = 255;
-    std::sscanf(hex.c_str(), "%02x%02x%02x", &r, &g, &b);
-    return ccColor3B{ static_cast<GLubyte>(r), static_cast<GLubyte>(g), static_cast<GLubyte>(b) };
+static std::map<int, CreatorStats> s_cache;
+
+// Работает и с обычным int, и с защищённым значением (у него есть .value())
+template <class T>
+static int asInt(T const& v) {
+    if constexpr (requires { v.value(); }) return static_cast<int>(v.value());
+    else return static_cast<int>(v);
 }
 
-static std::string colorToHex(ccColor3B c) {
-    return fmt::format("{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+static std::string statsText(CreatorStats const& s) {
+    return fmt::format(
+        "Levels: {}{}  Downloads: {}  Likes: {}  Rated: {}  CP: {}",
+        s.levels, s.capped ? "+" : "", s.downloads, s.likes, s.rated, s.cp
+    );
 }
 
-class $modify(GlitterColorPopup, ColorSelectPopup) {
-    struct Fields {
-        std::vector<CCNode*> savedBtns;
-        float cx = 0.f;
-        float cy = 0.f;
-    };
+class StatsFetcher : public CCObject, public LevelManagerDelegate {
+public:
+    int m_userID = 0;
+    int m_page = 0;
+    bool m_waiting = false;
+    CreatorStats m_stats;
+    Ref<CCLabelBMFont> m_label;
+    LevelManagerDelegate* m_prev = nullptr;
+    static constexpr int MAX_PAGES = 10;
 
-    bool init(EffectGameObject* obj, CCArray* objs, ColorAction* action) {
-        if (!ColorSelectPopup::init(obj, objs, action)) return false;
-        if (!m_buttonMenu) return true;
+    static void begin(int userID, CCLabelBMFont* label) {
+        auto f = new StatsFetcher();
+        f->autorelease();
+        f->retain();
+        f->m_userID = userID;
+        f->m_label = label;
+        f->request();
+    }
+
+    void request() {
+        auto glm = GameLevelManager::get();
+        m_prev = glm->m_levelManagerDelegate;
+        glm->m_levelManagerDelegate = this;
+        m_waiting = true;
+
+        auto obj = GJSearchObject::create(SearchType::UsersLevels, std::to_string(m_userID));
+        obj->m_page = m_page;
+        glm->getOnlineLevels(obj);
+    }
+
+    void restoreDelegate() {
+        GameLevelManager::get()->m_levelManagerDelegate = m_prev;
+    }
+
+    void handle(CCArray* levels) {
+        if (!m_waiting) return;
+        m_waiting = false;
+        this->restoreDelegate();
+
+        // Профиль закрыли, дальше не грузим
+        if (!m_label || !m_label->getParent()) {
+            this->release();
+            return;
+        }
+
+        int n = levels ? levels->count() : 0;
+        if (levels) {
+            for (auto lvl : CCArrayExt<GJGameLevel*>(levels)) {
+                m_stats.levels++;
+                m_stats.downloads += lvl->m_downloads;
+                m_stats.likes += lvl->m_likes;
+
+                int stars = asInt(lvl->m_stars);
+                int featured = asInt(lvl->m_featured);
+                int epic = asInt(lvl->m_isEpic);
+                if (stars > 0 || featured > 0 || epic > 0) {
+                    m_stats.rated++;
+                    m_stats.cp += 1 + (featured > 0 ? 1 : 0) + epic;
+                }
+            }
+        }
+
+        m_page++;
+        if (n >= 10 && m_page < MAX_PAGES) {
+            this->request();
+            return;
+        }
+
+        m_stats.capped = (n >= 10);
+        s_cache[m_userID] = m_stats;
+        m_label->setString(statsText(m_stats).c_str());
+        this->release();
+    }
+
+    void fail() {
+        if (!m_waiting) return;
+        m_waiting = false;
+        this->restoreDelegate();
+        if (m_label && m_label->getParent()) {
+            m_label->setString("Creator stats unavailable");
+        }
+        this->release();
+    }
+
+    void loadLevelsFinished(CCArray* levels, char const*) override { this->handle(levels); }
+    void loadLevelsFinished(CCArray* levels, char const*, int) override { this->handle(levels); }
+    void loadLevelsFailed(char const*) override { this->fail(); }
+    void loadLevelsFailed(char const*, int) override { this->fail(); }
+};
+
+class $modify(BCProfilePage, ProfilePage) {
+    void loadPageFromUserInfo(GJUserScore* score) {
+        ProfilePage::loadPageFromUserInfo(score);
+        if (!score || !m_mainLayer) return;
+
+        if (auto old = m_mainLayer->getChildByID("better-creators-stats")) {
+            old->removeFromParent();
+        }
 
         auto winSize = CCDirector::get()->getWinSize();
-        m_fields->cx = winSize.width / 2.f;
-        m_fields->cy = winSize.height / 2.f;
-        float cx = m_fields->cx;
-        float cy = m_fields->cy;
+        auto label = CCLabelBMFont::create("Loading creator stats...", "chatFont.fnt");
+        label->setScale(0.6f);
+        label->setPosition({winSize.width / 2.f, winSize.height / 2.f - 118.f});
+        label->setID("better-creators-stats");
+        m_mainLayer->addChild(label, 10);
 
-        // Готовые цвета справа от окна
-        for (size_t i = 0; i < PRESETS.size(); i++) {
-            float col = static_cast<float>(i % 2);
-            float row = static_cast<float>(i / 2);
-            this->addSwatch(PRESETS[i], ccp(cx + 232.f + col * 26.f, cy + 120.f - row * 26.f), false);
+        int userID = score->m_userID;
+        if (userID <= 0) {
+            label->setString("Creator stats unavailable");
+            return;
         }
 
-        // Кнопка "+" и "Clear" слева от окна
-        auto plus = CCMenuItemSpriteExtra::create(
-            ButtonSprite::create("+"), this, menu_selector(GlitterColorPopup::onSaveColor)
-        );
-        plus->setScale(0.5f);
-        plus->setPosition(m_buttonMenu->convertToNodeSpace(ccp(cx - 245.f, cy + 130.f)));
-        m_buttonMenu->addChild(plus);
-
-        auto clear = CCMenuItemSpriteExtra::create(
-            ButtonSprite::create("Clear"), this, menu_selector(GlitterColorPopup::onClearColors)
-        );
-        clear->setScale(0.4f);
-        clear->setPosition(m_buttonMenu->convertToNodeSpace(ccp(cx - 245.f, cy - 100.f)));
-        m_buttonMenu->addChild(clear);
-
-        this->rebuildSaved();
-        return true;
-    }
-
-    void addSwatch(std::string const& hex, CCPoint worldPos, bool saved) {
-        auto spr = CCSprite::createWithSpriteFrameName("square02_001.png");
-        spr->setColor(hexToColor(hex));
-        spr->setScale(22.f / spr->getContentSize().width);
-
-        auto btn = CCMenuItemSpriteExtra::create(
-            spr, this, menu_selector(GlitterColorPopup::onSwatch)
-        );
-        btn->setUserObject("glitter-hex", CCString::create(hex));
-        btn->setPosition(m_buttonMenu->convertToNodeSpace(worldPos));
-        m_buttonMenu->addChild(btn);
-
-        if (saved) m_fields->savedBtns.push_back(btn);
-    }
-
-    void rebuildSaved() {
-        for (auto node : m_fields->savedBtns) node->removeFromParent();
-        m_fields->savedBtns.clear();
-
-        auto saved = Mod::get()->getSavedValue<std::vector<std::string>>("saved-colors", {});
-        float cx = m_fields->cx;
-        float cy = m_fields->cy;
-        for (size_t i = 0; i < saved.size() && i < 12; i++) {
-            float col = static_cast<float>(i % 2);
-            float row = static_cast<float>(i / 2);
-            this->addSwatch(saved[i], ccp(cx - 245.f + col * 26.f, cy + 100.f - row * 26.f), true);
+        auto it = s_cache.find(userID);
+        if (it != s_cache.end()) {
+            label->setString(statsText(it->second).c_str());
+            return;
         }
-    }
 
-    void onSwatch(CCObject* sender) {
-        auto node = static_cast<CCNode*>(sender);
-        auto str = static_cast<CCString*>(node->getUserObject("glitter-hex"));
-        if (!str) return;
-        auto color = hexToColor(str->getCString());
-        m_colorPicker->setColorValue(color);
-        this->colorValueChanged(color);
-    }
-
-    void onSaveColor(CCObject*) {
-        auto hex = colorToHex(m_colorPicker->getColorValue());
-        auto saved = Mod::get()->getSavedValue<std::vector<std::string>>("saved-colors", {});
-        std::erase(saved, hex);
-        saved.insert(saved.begin(), hex);
-        if (saved.size() > 12) saved.resize(12);
-        Mod::get()->setSavedValue("saved-colors", saved);
-        this->rebuildSaved();
-    }
-
-    void onClearColors(CCObject*) {
-        Mod::get()->setSavedValue("saved-colors", std::vector<std::string>{});
-        this->rebuildSaved();
+        StatsFetcher::begin(userID, label);
     }
 };
