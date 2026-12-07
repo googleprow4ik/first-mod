@@ -46,6 +46,37 @@ static void storePresets(std::vector<std::string> const& names, std::vector<std:
     Mod::get()->setSavedValue("particle-preset-data", data);
 }
 
+// Все выбранные партиклы из окна игры
+static std::vector<Ref<ParticleGameObject>> collectTargets(CreateParticlePopup* popup) {
+    std::vector<Ref<ParticleGameObject>> targets;
+    if (!popup) return targets;
+
+    if (popup->m_targetObject) targets.push_back(popup->m_targetObject);
+    if (popup->m_targetObjects) {
+        for (auto obj : CCArrayExt<CCObject*>(popup->m_targetObjects)) {
+            auto p = typeinfo_cast<ParticleGameObject*>(obj);
+            if (!p) continue;
+            bool dup = false;
+            for (auto& e : targets) {
+                if (e.data() == p) dup = true;
+            }
+            if (!dup) targets.push_back(p);
+        }
+    }
+    return targets;
+}
+
+// Открывает окно партиклов заново (оно читает значения из объектов)
+static void reopenParticlePopup(std::vector<Ref<ParticleGameObject>> const& targets) {
+    if (targets.empty()) return;
+
+    Ref<ParticleGameObject> first = targets.front();
+    auto arr = CCArray::create();
+    for (auto& t : targets) arr->addObject(t);
+
+    if (auto popup = CreateParticlePopup::create(first, arr)) popup->show();
+}
+
 // ---------- Окно библиотеки пресетов ----------
 
 class ParticlePresetsPopup : public Popup {
@@ -178,23 +209,34 @@ protected:
             all.push_back(data);
         }
         storePresets(names, all);
-        this->refresh();
         Notification::create(
             fmt::format("Particle preset \"{}\" saved", name), NotificationIcon::Success
         )->show();
     }
 
     void onSave(CCObject*) {
-        if (!m_owner || !m_owner->m_targetObject) {
+        if (!m_owner) return;
+
+        auto targets = collectTargets(m_owner);
+        if (targets.empty()) {
             Notification::create("No particle object found", NotificationIcon::Error)->show();
             return;
         }
-        std::string data = m_owner->m_targetObject->m_particleData;
+        std::string name = m_nameInput ? m_nameInput->getString() : std::string();
+
+        // Закрываем окно игры: при закрытии оно записывает текущие значения ползунков в объект
+        m_owner->onClose(nullptr);
+        m_owner = nullptr;
+
+        std::string data = targets.front()->m_particleData;
         if (data.empty()) {
             Notification::create("The particle has no data yet", NotificationIcon::Error)->show();
-            return;
+        } else {
+            this->addPreset(name, data);
         }
-        this->addPreset(m_nameInput ? m_nameInput->getString() : std::string(), data);
+
+        reopenParticlePopup(targets);
+        this->onClose(nullptr);
     }
 
     void onImport(CCObject*) {
@@ -206,33 +248,20 @@ protected:
             return;
         }
         this->addPreset(m_nameInput ? m_nameInput->getString() : std::string(), text);
+        this->refresh();
     }
 
     void onLoad(CCObject* sender) {
         size_t idx = static_cast<size_t>(static_cast<CCNode*>(sender)->getTag());
         if (idx >= m_data.size() || !m_owner) return;
         std::string data = m_data[idx];
+        std::string name = m_names[idx];
 
-        // Собираем все выбранные партиклы
-        std::vector<Ref<ParticleGameObject>> targets;
-        if (m_owner->m_targetObject) targets.push_back(m_owner->m_targetObject);
-        if (m_owner->m_targetObjects) {
-            for (auto obj : CCArrayExt<CCObject*>(m_owner->m_targetObjects)) {
-                auto p = typeinfo_cast<ParticleGameObject*>(obj);
-                if (!p) continue;
-                bool dup = false;
-                for (auto& e : targets) {
-                    if (e.data() == p) dup = true;
-                }
-                if (!dup) targets.push_back(p);
-            }
-        }
+        auto targets = collectTargets(m_owner);
         if (targets.empty()) {
             Notification::create("No particle object found", NotificationIcon::Error)->show();
             return;
         }
-
-        Ref<ParticleGameObject> first = targets.front();
 
         // Закрываем окно игры (оно запишет свои значения), потом применяем пресет
         // и открываем окно заново, чтобы ползунки показали новые значения
@@ -240,13 +269,10 @@ protected:
         m_owner = nullptr;
 
         for (auto& t : targets) t->setParticleString(data);
-
-        auto arr = CCArray::create();
-        for (auto& t : targets) arr->addObject(t);
-        if (auto popup = CreateParticlePopup::create(first, arr)) popup->show();
+        reopenParticlePopup(targets);
 
         Notification::create(
-            fmt::format("Preset \"{}\" applied", m_names[idx]), NotificationIcon::Success
+            fmt::format("Preset \"{}\" applied", name), NotificationIcon::Success
         )->show();
         this->onClose(nullptr);
     }
@@ -446,3 +472,5 @@ class $modify(PresetParticlePopup, CreateParticlePopup) {
         if (auto popup = ParticlePresetsPopup::create(this)) popup->show();
     }
 };
+
+// END OF FILE - nothing below this line
