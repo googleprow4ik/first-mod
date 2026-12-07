@@ -21,118 +21,168 @@ static std::string trimText(std::string s) {
     return s;
 }
 
-// Полный список песен запоминаем при первом поиске
-struct SongFilterState {
-    std::vector<Ref<CCObject>> all;
-    bool filtered = false;
-};
-
-static SongFilterState s_state;
-static std::string s_lastQuery;
-
-static bool songMatches(SongInfoObject* song, std::string const& query) {
-    std::string hay = lowerText(
-        std::string(song->m_songName) + " " + std::string(song->m_artistName) + " " +
-        std::to_string(song->m_songID)
-    );
-    return hay.find(query) != std::string::npos;
+static std::string cutText(std::string const& s, size_t n) {
+    if (s.size() <= n) return s;
+    return s.substr(0, n - 3) + "...";
 }
 
-// Возвращает число найденных песен или -1, если поиск здесь невозможен
-static int applySongFilter(GJSongBrowser* browser, std::string const& query) {
-    if (!browser || !browser->m_downloadedSongs) return -1;
+struct SongRow {
+    int id = 0;
+    std::string name;
+    std::string artist;
+    std::string lower; // для поиска
+};
 
-    // Защита: если игра отдаёт общий массив менеджера, его менять нельзя
-    if (browser->m_downloadedSongs == MusicDownloadManager::sharedState()->getDownloadedSongs()) {
-        return -1;
+static std::vector<SongRow> loadSongRows() {
+    std::vector<SongRow> out;
+    auto arr = MusicDownloadManager::sharedState()->getDownloadedSongs();
+    if (!arr) return out;
+
+    for (auto obj : CCArrayExt<SongInfoObject*>(arr)) {
+        if (!obj) continue;
+        SongRow row;
+        row.id = obj->m_songID;
+        row.name = std::string(obj->m_songName);
+        row.artist = std::string(obj->m_artistName);
+        row.lower = lowerText(row.name + " " + row.artist + " " + std::to_string(row.id));
+        out.push_back(std::move(row));
     }
 
-    std::string q = lowerText(trimText(query));
-
-    if (!s_state.filtered) {
-        s_state.all.clear();
-        for (auto obj : CCArrayExt<CCObject*>(browser->m_downloadedSongs)) {
-            s_state.all.push_back(obj);
-        }
-    }
-    if (q.empty() && !s_state.filtered) return static_cast<int>(s_state.all.size());
-
-    browser->m_downloadedSongs->removeAllObjects();
-    int count = 0;
-    for (auto const& o : s_state.all) {
-        auto song = typeinfo_cast<SongInfoObject*>(o.data());
-        if (!song) continue;
-        if (q.empty() || songMatches(song, q)) {
-            browser->m_downloadedSongs->addObject(song);
-            count++;
-        }
-    }
-
-    s_state.filtered = !q.empty();
-    if (!s_state.filtered) s_state.all.clear();
-
-    browser->loadPage(0);
-    return count;
+    std::sort(out.begin(), out.end(), [](SongRow const& a, SongRow const& b) {
+        return lowerText(a.name) < lowerText(b.name);
+    });
+    return out;
 }
 
 // ---------- Окно поиска ----------
 
 class SongSearchPopup : public Popup {
 protected:
-    Ref<GJSongBrowser> m_browser;
+    std::vector<SongRow> m_all;
+    std::vector<SongRow> m_found;
+    std::vector<CCNode*> m_rows;
     CCLabelBMFont* m_info = nullptr;
+    CCLabelBMFont* m_pageLabel = nullptr;
     TextInput* m_input = nullptr;
+    std::string m_query;
+    size_t m_page = 0;
+    static constexpr size_t PER_PAGE = 5;
 
-    bool init(GJSongBrowser* browser) {
-        if (!Popup::init(300.f, 140.f)) return false;
+    bool init() {
+        if (!Popup::init(380.f, 280.f)) return false;
         this->setTitle("Search downloaded songs");
-        m_browser = browser;
 
-        m_input = TextInput::create(240.f, "Name, artist or ID...");
+        m_all = loadSongRows();
+
+        m_input = TextInput::create(300.f, "Name, artist or ID...");
         m_input->setCallback([this](std::string const& text) {
-            this->onTyped(text);
+            m_query = lowerText(trimText(text));
+            m_page = 0;
+            this->refresh();
         });
-        m_input->setString(s_lastQuery);
-        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {0.f, 15.f});
+        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, {0.f, 98.f});
 
         m_info = CCLabelBMFont::create("", "bigFont.fnt");
-        m_info->setScale(0.4f);
-        m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {0.f, -18.f});
+        m_info->setScale(0.35f);
+        m_mainLayer->addChildAtPosition(m_info, Anchor::Center, {0.f, 72.f});
 
-        auto clearSpr = ButtonSprite::create("Clear");
-        clearSpr->setScale(0.6f);
-        auto clear = CCMenuItemSpriteExtra::create(clearSpr, this, menu_selector(SongSearchPopup::onClear));
-        m_buttonMenu->addChildAtPosition(clear, Anchor::Center, {-45.f, -50.f});
+        auto hint = CCLabelBMFont::create("Tap a song to copy its ID", "bigFont.fnt");
+        hint->setScale(0.3f);
+        hint->setOpacity(170);
+        m_mainLayer->addChildAtPosition(hint, Anchor::Center, {0.f, -96.f});
 
-        auto doneSpr = ButtonSprite::create("Done");
-        doneSpr->setScale(0.6f);
-        auto done = CCMenuItemSpriteExtra::create(doneSpr, this, menu_selector(SongSearchPopup::onDone));
-        m_buttonMenu->addChildAtPosition(done, Anchor::Center, {45.f, -50.f});
+        auto prevSpr = ButtonSprite::create("<");
+        prevSpr->setScale(0.6f);
+        auto prev = CCMenuItemSpriteExtra::create(prevSpr, this, menu_selector(SongSearchPopup::onPrev));
+        m_buttonMenu->addChildAtPosition(prev, Anchor::Center, {-60.f, -118.f});
 
+        auto nextSpr = ButtonSprite::create(">");
+        nextSpr->setScale(0.6f);
+        auto next = CCMenuItemSpriteExtra::create(nextSpr, this, menu_selector(SongSearchPopup::onNext));
+        m_buttonMenu->addChildAtPosition(next, Anchor::Center, {60.f, -118.f});
+
+        m_pageLabel = CCLabelBMFont::create("1/1", "bigFont.fnt");
+        m_pageLabel->setScale(0.45f);
+        m_mainLayer->addChildAtPosition(m_pageLabel, Anchor::Center, {0.f, -118.f});
+
+        this->refresh();
         return true;
     }
 
-    void onTyped(std::string const& text) {
-        s_lastQuery = text;
-        int found = applySongFilter(m_browser, text);
-        if (!m_info) return;
-        if (found < 0) m_info->setString("Search is not available here");
-        else m_info->setString(fmt::format("{} songs found", found).c_str());
+    void refresh() {
+        for (auto row : m_rows) row->removeFromParent();
+        m_rows.clear();
+
+        m_found.clear();
+        for (auto const& s : m_all) {
+            if (m_query.empty() || s.lower.find(m_query) != std::string::npos) {
+                m_found.push_back(s);
+            }
+        }
+
+        size_t pages = std::max<size_t>(1, (m_found.size() + PER_PAGE - 1) / PER_PAGE);
+        if (m_page >= pages) m_page = pages - 1;
+
+        size_t start = m_page * PER_PAGE;
+        for (size_t i = 0; i < PER_PAGE && start + i < m_found.size(); i++) {
+            auto const& s = m_found[start + i];
+            std::string text = cutText(fmt::format("{} - {} [{}]", s.name, s.artist, s.id), 46);
+
+            auto spr = ButtonSprite::create(text.c_str());
+            float w = spr->getContentSize().width;
+            spr->setScale(std::min(0.6f, 330.f / std::max(w, 1.f)));
+
+            auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(SongSearchPopup::onPickSong));
+            btn->setTag(s.id);
+            m_buttonMenu->addChildAtPosition(btn, Anchor::Center, {0.f, 42.f - static_cast<float>(i) * 30.f});
+            m_rows.push_back(btn);
+        }
+
+        if (m_found.empty()) {
+            auto label = CCLabelBMFont::create(
+                m_all.empty() ? "No downloaded songs yet" : "Nothing found",
+                "bigFont.fnt"
+            );
+            label->setScale(0.45f);
+            m_mainLayer->addChildAtPosition(label, Anchor::Center, {0.f, 10.f});
+            m_rows.push_back(label);
+        }
+
+        if (m_info) {
+            m_info->setString(fmt::format("{} songs", m_found.size()).c_str());
+        }
+        if (m_pageLabel) {
+            m_pageLabel->setString(fmt::format("{}/{}", m_page + 1, pages).c_str());
+        }
     }
 
-    void onClear(CCObject*) {
-        if (m_input) m_input->setString(std::string());
-        this->onTyped(std::string());
+    void onPrev(CCObject*) {
+        if (m_page > 0) {
+            m_page--;
+            this->refresh();
+        }
     }
 
-    void onDone(CCObject*) {
-        this->onClose(nullptr);
+    void onNext(CCObject*) {
+        size_t pages = std::max<size_t>(1, (m_found.size() + PER_PAGE - 1) / PER_PAGE);
+        if (m_page + 1 < pages) {
+            m_page++;
+            this->refresh();
+        }
+    }
+
+    void onPickSong(CCObject* sender) {
+        int id = static_cast<CCNode*>(sender)->getTag();
+        utils::clipboard::write(std::to_string(id));
+        Notification::create(
+            fmt::format("Song ID {} copied", id), NotificationIcon::Success
+        )->show();
     }
 
 public:
-    static SongSearchPopup* create(GJSongBrowser* browser) {
+    static SongSearchPopup* create() {
         auto ret = new SongSearchPopup();
-        if (ret->init(browser)) {
+        if (ret->init()) {
             ret->autorelease();
             return ret;
         }
@@ -146,10 +196,6 @@ public:
 class $modify(SearchSongBrowser, GJSongBrowser) {
     bool init() {
         if (!GJSongBrowser::init()) return false;
-
-        s_state.all.clear();
-        s_state.filtered = false;
-        s_lastQuery.clear();
 
         if (m_buttonMenu) {
             auto winSize = CCDirector::get()->getWinSize();
@@ -174,6 +220,8 @@ class $modify(SearchSongBrowser, GJSongBrowser) {
     }
 
     void onSearch(CCObject*) {
-        if (auto popup = SongSearchPopup::create(this)) popup->show();
+        if (auto popup = SongSearchPopup::create()) popup->show();
     }
 };
+
+// END OF FILE - nothing below this line
