@@ -304,7 +304,7 @@ public:
     }
 
     // Сервер присылает строку вида "всего:смещение:размер страницы"
-    void setupPageInfo(gd::string info, char const*) override {
+        void setupPageInfo(std::string info, char const*) {
         std::string s = std::string(info);
         int total = std::atoi(s.substr(0, s.find(':')).c_str());
         if (total > 0) m_total = total;
@@ -347,9 +347,6 @@ class $modify(BCProfilePage, ProfilePage) {
         }
 
         fillMessage(box, "Loading creator stats...");
-        StatsFetcher::begin(userID, box);
-    }
-};
         StatsFetcher::begin(userID, box);
     }
 };
