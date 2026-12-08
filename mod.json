@@ -8,9 +8,9 @@
     },
     "id": "glittergmd.better-creators",
     "name": "Better Creators",
-    "version": "v1.0.7",
+    "version": "v1.0.8",
     "developer": "glittergmd",
-    "description": "Better tools for creators: profile stats, editor music, particle presets and song search",
+    "description": "Better tools for creators: profile stats, editor music, autosave, particle presets and song search",
     "dependencies": {
         "geode.node-ids": ">=v1.23.3"
     },
@@ -51,21 +51,49 @@
             "min": 0,
             "max": 100
         },
-        "music-button-x": {
+        "tools-x": {
             "type": "int",
-            "name": "Music button X offset",
-            "description": "Move the Music button in the editor left (-) or right (+). Reopen the editor to apply.",
-            "default": 0,
-            "min": -400,
-            "max": 400
+            "name": "Editor buttons X",
+            "description": "Position of the Music / Auto save / Folder buttons in the editor, from the left edge of the screen. Reopen the editor to apply.",
+            "default": 18,
+            "min": 0,
+            "max": 560
         },
-        "music-button-y": {
+        "tools-y": {
             "type": "int",
-            "name": "Music button Y offset",
-            "description": "Move the Music button in the editor down (-) or up (+). Reopen the editor to apply.",
-            "default": 0,
-            "min": -300,
-            "max": 100
+            "name": "Editor buttons Y",
+            "description": "Position of the Music / Auto save / Folder buttons in the editor, from the bottom edge of the screen. Reopen the editor to apply.",
+            "default": 108,
+            "min": 0,
+            "max": 316
+        },
+        "autosave-minutes": {
+            "type": "int",
+            "name": "Auto save interval, minutes",
+            "description": "How often the level is saved to a file while the Auto save button is on.",
+            "default": 3,
+            "min": 1,
+            "max": 60
+        },
+        "autosave-keep": {
+            "type": "int",
+            "name": "Auto save files to keep",
+            "description": "How many of the newest auto save files are kept for each level.",
+            "default": 20,
+            "min": 1,
+            "max": 500
+        },
+        "autosave-extension": {
+            "type": "string",
+            "name": "Auto save file extension",
+            "description": "Extension of the saved files, letters and digits only. For example gdlvl or gmd.",
+            "default": "gdlvl"
+        },
+        "autosave-notices": {
+            "type": "bool",
+            "name": "Auto save notifications",
+            "description": "Show a small notification after each auto save.",
+            "default": true
         },
         "particle-button-x": {
             "type": "int",
@@ -82,20 +110,6 @@
             "default": -133,
             "min": -300,
             "max": 300
-        },
-        "particle-popup-scale": {
-            "type": "int",
-            "name": "Particle window size, %",
-            "description": "Make the particle window smaller. 100 means default. Reopen the window to apply.",
-            "default": 85,
-            "min": 60,
-            "max": 100
-        },
-        "particle-simple-default": {
-            "type": "bool",
-            "name": "Particle window starts in Simple mode",
-            "description": "Hide the +- columns by default. You can switch with the Simple/Full button.",
-            "default": true
         },
         "songs-search-x": {
             "type": "int",
