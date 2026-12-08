@@ -84,5 +84,7 @@ class $modify(ToolsEditorUI, EditorUI) {
     }
 };
 
+// END OF FILE - nothing below this line
+
 
 // END OF FILE - nothing below this line
