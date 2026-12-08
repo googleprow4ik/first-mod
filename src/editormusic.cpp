@@ -526,29 +526,19 @@ public:
 
 // ---------- Кнопка в редакторе ----------
 
+// ---------- Кнопка в редакторе ----------
+
+// Вызывается кнопкой MUSIC из editortools.cpp
+void showMusicMenu() {
+    if (auto popup = MusicMenuPopup::create()) popup->show();
+}
+
 class $modify(MusicEditorUI, EditorUI) {
     bool init(LevelEditorLayer* layer) {
         if (!EditorUI::init(layer)) return false;
         EditorMusic::get()->ensureStarted();
-
-        auto winSize = CCDirector::get()->getWinSize();
-        float offX = static_cast<float>(Mod::get()->getSettingValue<int64_t>("music-button-x"));
-        float offY = static_cast<float>(Mod::get()->getSettingValue<int64_t>("music-button-y"));
-
-        auto menu = CCMenu::create();
-        menu->setPosition({0.f, 0.f});
-
-        auto spr = ButtonSprite::create("Music");
-        spr->setScale(0.45f);
-        auto btn = CCMenuItemSpriteExtra::create(spr, this, menu_selector(MusicEditorUI::onMusicMenu));
-        btn->setPosition({winSize.width / 2.f + offX, winSize.height - 18.f + offY});
-        menu->addChild(btn);
-
-        this->addChild(menu, 100);
         return true;
     }
-
-    void onMusicMenu(CCObject*) {
-        if (auto popup = MusicMenuPopup::create()) popup->show();
-    }
 };
+
+// END OF FILE - nothing below this line
