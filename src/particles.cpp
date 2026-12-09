@@ -641,7 +641,7 @@ class $modify(PresetParticlePopup, CreateParticlePopup) {
     }
 
     void applyCompactLayout() {
-        auto& f = *m_fields;
+auto& f = *m_fields.operator->();
         f.actions.clear();
         f.groupOverride.clear();
         f.icons.clear();
@@ -756,7 +756,7 @@ class $modify(PresetParticlePopup, CreateParticlePopup) {
     }
 
     void revertCompactLayout() {
-        auto& f = *m_fields;
+auto& f = *m_fields.operator->();
         for (auto it = f.actions.rbegin(); it != f.actions.rend(); ++it) {
             if (it->kind == 0) {
                 it->node->setPosition(it->pos);
