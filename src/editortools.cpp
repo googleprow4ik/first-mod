@@ -161,7 +161,7 @@ public:
     }
 
     static std::filesystem::path folder() {
-        return Mod::get()->getSaveDir() / "autosaves";
+    return std::filesystem::path(std::string(CCFileUtils::sharedFileUtils()->getWritablePath())) / "BetterCreatorsAutosaves";
     }
 
     static void tell(std::string const& msg, bool ok) {
