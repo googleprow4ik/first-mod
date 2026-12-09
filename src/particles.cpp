@@ -2,6 +2,9 @@
 #include <Geode/modify/CreateParticlePopup.hpp>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <map>
+#include <set>
 #include <string>
 #include <typeinfo>
 #include <vector>
@@ -77,7 +80,7 @@ static void reopenParticlePopup(std::vector<Ref<ParticleGameObject>> const& targ
     if (auto popup = CreateParticlePopup::create(first, arr)) popup->show();
 }
 
-// ---------- Описание раскладки окна (для настройки вкладок) ----------
+// ---------- Описание раскладки окна ----------
 
 static CCPoint worldPosOf(CCNode* n) {
     auto p = n->getParent();
@@ -421,9 +424,107 @@ public:
     }
 };
 
-// ---------- Кнопки в окне партиклов ----------
+// ---------- Компактный режим: 4 вкладки превращаются в 2 ----------
+
+static constexpr float BLOCK_REF_X = 196.f;   // левый верхний угол области со строками
+static constexpr float BLOCK_REF_Y = 258.f;
+static constexpr float BLOCK_SCALE = 0.5f;    // строки и сетка текстур уменьшаются вдвое
+
+static bool inBlockRegion(CCPoint p) {
+    return p.x >= 190.f && p.x <= 520.f && p.y >= 10.f && p.y <= 266.f;
+}
+
+static CCPoint mapBlock(CCPoint w, float originX, float originY) {
+    return ccp(
+        originX + (w.x - BLOCK_REF_X) * BLOCK_SCALE,
+        originY + (w.y - BLOCK_REF_Y) * BLOCK_SCALE
+    );
+}
+
+// Вкладка Behavior это страницы 0 и 2, вкладка Appearance это страницы 1 и 3
+static int groupOfPage(int page) {
+    return (page == 0 || page == 2) ? 0 : 1;
+}
+
+static std::string lowerLabelText(CCLabelBMFont* label) {
+    std::string s = label ? std::string(label->getString()) : std::string();
+    for (auto& c : s) {
+        if (c == '\n') c = ' ';
+        else c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+// Опции, которые относятся к внешнему виду. Всё остальное считается поведением.
+static bool isAppearanceOption(std::string const& text) {
+    static char const* keys[] = { "additive", "start size", "start spin", "obj color", "rgb" };
+    for (auto k : keys) {
+        if (text.find(k) != std::string::npos) return true;
+    }
+    return false;
+}
+
+struct TogglePair {
+    CCNode* toggle = nullptr;
+    CCLabelBMFont* label = nullptr;
+    int page = 0;
+    std::string text;
+};
+
+// Находим пары "переключатель + подпись справа от него"
+static void collectPairs(CCArray* arr, int page, std::vector<TogglePair>& out) {
+    if (!arr) return;
+
+    std::vector<CCNode*> toggles;
+    std::vector<CCLabelBMFont*> labels;
+    for (auto obj : CCArrayExt<CCObject*>(arr)) {
+        if (auto t = typeinfo_cast<CCMenuItemToggler*>(obj)) toggles.push_back(t);
+        else if (auto l = typeinfo_cast<CCLabelBMFont*>(obj)) labels.push_back(l);
+    }
+
+    for (auto t : toggles) {
+        CCPoint pt = worldPosOf(t);
+        CCLabelBMFont* best = nullptr;
+        float bestDx = 1e9f;
+        for (auto l : labels) {
+            CCPoint pl = worldPosOf(l);
+            float dx = pl.x - pt.x;
+            if (std::fabs(pl.y - pt.y) < 2.5f && dx > 5.f && dx < 40.f && dx < bestDx) {
+                best = l;
+                bestDx = dx;
+            }
+        }
+        TogglePair tp;
+        tp.toggle = t;
+        tp.label = best;
+        tp.page = page;
+        tp.text = lowerLabelText(best);
+        out.push_back(tp);
+    }
+}
+
+// Запись об изменении, чтобы всё можно было вернуть назад
+struct LayoutAction {
+    int kind = 0;            // 0: перенос и масштаб, 1: смена родителя
+    Ref<CCNode> node;
+    CCPoint pos = {0.f, 0.f};
+    float scale = 1.f;
+    Ref<CCNode> parent;
+    int z = 0;
+};
+
+// ---------- Кнопки и компактный режим в окне партиклов ----------
 
 class $modify(PresetParticlePopup, CreateParticlePopup) {
+    struct Fields {
+        bool compact = false;
+        std::vector<LayoutAction> actions;
+        std::map<CCNode*, int> groupOverride; // 0 = Behavior, 1 = Appearance
+        std::set<CCNode*> icons;
+        bool tabWasVisible[4] = {true, true, true, true};
+        ButtonSprite* modeSpr = nullptr;
+    };
+
     bool init(ParticleGameObject* object, CCArray* objects, std::string str) {
         if (!CreateParticlePopup::init(object, objects, str)) return false;
 
@@ -431,29 +532,341 @@ class $modify(PresetParticlePopup, CreateParticlePopup) {
             auto winSize = CCDirector::get()->getWinSize();
             float offX = static_cast<float>(Mod::get()->getSettingValue<int64_t>("particle-button-x"));
             float offY = static_cast<float>(Mod::get()->getSettingValue<int64_t>("particle-button-y"));
+            float baseX = winSize.width / 2.f + offX - 8.f;
+            float baseY = winSize.height / 2.f + offY;
 
-            // Presets: на чёрном превью снизу
+            // Presets
             auto spr = ButtonSprite::create("Presets");
-            spr->setScale(0.4f);
+            spr->setScale(0.35f);
             auto btn = CCMenuItemSpriteExtra::create(
                 spr, this, menu_selector(PresetParticlePopup::onPresets)
             );
-            CCPoint world = ccp(winSize.width / 2.f + offX, winSize.height / 2.f + offY);
-            btn->setPosition(m_buttonMenu->convertToNodeSpace(world));
+            btn->setPosition(m_buttonMenu->convertToNodeSpace(ccp(baseX, baseY)));
             m_buttonMenu->addChild(btn);
 
-            // Info: копирует описание раскладки окна в буфер обмена
+            // Info
             auto infoSpr = ButtonSprite::create("Info");
-            infoSpr->setScale(0.4f);
+            infoSpr->setScale(0.35f);
             auto infoBtn = CCMenuItemSpriteExtra::create(
                 infoSpr, this, menu_selector(PresetParticlePopup::onLayoutInfo)
             );
-            CCPoint world2 = ccp(winSize.width / 2.f + offX + 52.f, winSize.height / 2.f + offY);
-            infoBtn->setPosition(m_buttonMenu->convertToNodeSpace(world2));
+            infoBtn->setPosition(m_buttonMenu->convertToNodeSpace(ccp(baseX + 42.f, baseY)));
             m_buttonMenu->addChild(infoBtn);
+
+            // 2 TABS / CLASSIC
+            auto modeSpr = ButtonSprite::create("2 TABS");
+            modeSpr->setScale(0.35f);
+            m_fields->modeSpr = modeSpr;
+            auto modeBtn = CCMenuItemSpriteExtra::create(
+                modeSpr, this, menu_selector(PresetParticlePopup::onToggleCompact)
+            );
+            modeBtn->setPosition(m_buttonMenu->convertToNodeSpace(ccp(baseX + 82.f, baseY)));
+            m_buttonMenu->addChild(modeBtn);
         }
 
+        if (Mod::get()->getSavedValue<bool>("particle-compact", true)) {
+            this->enableCompact();
+        }
         return true;
+    }
+
+    // Переключение вкладок: после обычной логики игры показываем вторую страницу пары
+    void onPage(CCObject* sender) {
+        CreateParticlePopup::onPage(sender);
+        if (m_fields->compact) this->applyCompactVisibility();
+    }
+
+    CCNode* pageNodeOf(int p) {
+        return nodeAt(m_pageNodes, p);
+    }
+
+    CCArray* pageObjectsOf(int p) {
+        if (!m_pageObjectArrays || p < 0 || p >= static_cast<int>(m_pageObjectArrays->count())) return nullptr;
+        return typeinfo_cast<CCArray*>(m_pageObjectArrays->objectAtIndex(static_cast<unsigned int>(p)));
+    }
+
+    // Переносит элемент в нужную точку экрана и меняет масштаб, запоминая прежнее состояние
+    void relocate(CCNode* n, CCPoint worldTarget, float factor) {
+        if (!n || !n->getParent()) return;
+        LayoutAction a;
+        a.kind = 0;
+        a.node = n;
+        a.pos = n->getPosition();
+        a.scale = n->getScale();
+        m_fields->actions.push_back(a);
+
+        n->setPosition(n->getParent()->convertToNodeSpace(worldTarget));
+        n->setScale(n->getScale() * factor);
+    }
+
+    // Переносит подпись в другой узел, не меняя её положения на экране
+    void reparent(CCNode* n, CCNode* newParent) {
+        auto oldParent = n ? n->getParent() : nullptr;
+        if (!n || !newParent || !oldParent || oldParent == newParent) return;
+
+        CCPoint w = worldPosOf(n);
+        LayoutAction a;
+        a.kind = 1;
+        a.node = n;
+        a.parent = oldParent;
+        a.z = n->getZOrder();
+        m_fields->actions.push_back(a);
+
+        Ref<CCNode> keep = n;
+        n->removeFromParent();
+        newParent->addChild(n, a.z);
+        n->setPosition(newParent->convertToNodeSpace(w));
+    }
+
+    void placePair(
+        TogglePair const& tp, CCPoint target, float factor,
+        std::set<CCNode*>& done, int group, CCNode* adoptInto
+    ) {
+        CCPoint tw = worldPosOf(tp.toggle);
+        CCPoint lw = tp.label ? worldPosOf(tp.label) : tw;
+
+        m_fields->groupOverride[tp.toggle] = group;
+        if (done.insert(tp.toggle).second) this->relocate(tp.toggle, target, factor);
+
+        if (tp.label) {
+            m_fields->groupOverride[tp.label] = group;
+            if (adoptInto) this->reparent(tp.label, adoptInto);
+            if (done.insert(tp.label).second) {
+                this->relocate(tp.label, ccp(
+                    target.x + (lw.x - tw.x) * factor,
+                    target.y + (lw.y - tw.y) * factor
+                ), factor);
+            }
+        }
+    }
+
+    void applyCompactLayout() {
+        auto& f = *m_fields;
+        f.actions.clear();
+        f.groupOverride.clear();
+        f.icons.clear();
+        for (auto b : m_particleButtons) f.icons.insert(b);
+
+        std::set<CCNode*> done;
+
+        // 1. Переключатели с подписями
+        std::vector<TogglePair> pairs;
+        for (int p = 0; p < 4; p++) collectPairs(this->pageObjectsOf(p), p, pairs);
+
+        std::vector<TogglePair> stripA, stripB, optBehavior, optAppearance;
+        for (auto& tp : pairs) {
+            CCPoint w = worldPosOf(tp.toggle);
+            if (w.x < 190.f) {
+                if (tp.page == 0 || tp.page == 2) stripA.push_back(tp);
+                else if (tp.page == 3) stripB.push_back(tp);
+                continue;
+            }
+            if (tp.page == 2) {
+                if (isAppearanceOption(tp.text)) optAppearance.push_back(tp);
+                else optBehavior.push_back(tp);
+            }
+        }
+
+        auto order = [](TogglePair const& a, TogglePair const& b) {
+            if (a.page != b.page) return a.page < b.page;
+            return worldPosOf(a.toggle).y > worldPosOf(b.toggle).y;
+        };
+        std::sort(stripA.begin(), stripA.end(), order);
+        std::sort(stripB.begin(), stripB.end(), order);
+
+        CCNode* page1 = this->pageNodeOf(1);
+
+        // Ряд переключателей внизу: Gravity, Radius, Free, Relative, Grouped (Behavior)
+        for (size_t i = 0; i < stripA.size(); i++) {
+            this->placePair(stripA[i], ccp(204.f + 62.f * static_cast<float>(i), 124.f), 0.75f, done, 0, nullptr);
+        }
+        // Perf Log (Appearance)
+        for (size_t i = 0; i < stripB.size(); i++) {
+            this->placePair(stripB[i], ccp(204.f + 62.f * static_cast<float>(i), 124.f), 0.75f, done, 1, nullptr);
+        }
+
+        // Сетки опций, по 4 в столбце
+        for (size_t i = 0; i < optBehavior.size(); i++) {
+            size_t col = i / 4, row = i % 4;
+            this->placePair(
+                optBehavior[i],
+                ccp(204.f + 112.f * static_cast<float>(col), 104.f - 18.f * static_cast<float>(row)),
+                0.75f, done, 0, nullptr
+            );
+        }
+        for (size_t i = 0; i < optAppearance.size(); i++) {
+            size_t col = i / 4, row = i % 4;
+            this->placePair(
+                optAppearance[i],
+                ccp(204.f + 112.f * static_cast<float>(col), 104.f - 18.f * static_cast<float>(row)),
+                0.75f, done, 1, page1
+            );
+        }
+
+        // Кнопка Info рядом с Perf Log (страница Texture)
+        if (auto arr3 = this->pageObjectsOf(3)) {
+            for (auto obj : CCArrayExt<CCObject*>(arr3)) {
+                auto n = typeinfo_cast<CCNode*>(obj);
+                if (!n || done.count(n) || f.icons.count(n)) continue;
+                if (worldPosOf(n).x < 190.f) {
+                    done.insert(n);
+                    this->relocate(n, ccp(204.f + 62.f * static_cast<float>(stripB.size()), 124.f), 0.75f);
+                }
+            }
+        }
+
+        // 2. Строки с ползунками и сетка текстур: уменьшаем вдвое и ставим в две колонки
+        auto handleBlock = [&](CCNode* n, float ox, float oy) {
+            if (!n || done.count(n)) return;
+            if (typeinfo_cast<CCMenu*>(n)) return;
+            CCPoint w = worldPosOf(n);
+            if (!inBlockRegion(w)) return;
+            done.insert(n);
+            this->relocate(n, mapBlock(w, ox, oy), BLOCK_SCALE);
+        };
+
+        float colX[4] = {196.f, 196.f, 353.f, 353.f}; // страницы 0 и 1 слева, 2 и 3 справа
+        for (int p = 0; p < 4; p++) {
+            if (auto pn = this->pageNodeOf(p)) {
+                if (auto kids = pn->getChildren()) {
+                    for (auto child : CCArrayExt<CCNode*>(kids)) handleBlock(child, colX[p], BLOCK_REF_Y);
+                }
+            }
+            if (auto arr = this->pageObjectsOf(p)) {
+                for (auto obj : CCArrayExt<CCObject*>(arr)) {
+                    handleBlock(typeinfo_cast<CCNode*>(obj), colX[p], BLOCK_REF_Y);
+                }
+            }
+        }
+
+        // 3. Вкладки: остаются две, с понятными названиями
+        for (int i = 0; i < 4; i++) {
+            auto btn = typeinfo_cast<CCMenuItemSpriteExtra*>(nodeAt(m_pageButtons, i));
+            if (!btn) continue;
+            f.tabWasVisible[i] = btn->isVisible();
+            if (i < 2) {
+                this->relocate(btn, ccp(i == 0 ? 250.f : 314.f, 275.f), 1.f);
+                if (auto spr = typeinfo_cast<ButtonSprite*>(btn->getNormalImage())) {
+                    spr->setString(i == 0 ? "Behavior" : "Appearance");
+                }
+            } else {
+                btn->setVisible(false);
+            }
+        }
+    }
+
+    void revertCompactLayout() {
+        auto& f = *m_fields;
+        for (auto it = f.actions.rbegin(); it != f.actions.rend(); ++it) {
+            if (it->kind == 0) {
+                it->node->setPosition(it->pos);
+                it->node->setScale(it->scale);
+            } else if (it->parent) {
+                CCPoint w = worldPosOf(it->node);
+                Ref<CCNode> keep = it->node;
+                it->node->removeFromParent();
+                it->parent->addChild(it->node, it->z);
+                it->node->setPosition(it->parent->convertToNodeSpace(w));
+            }
+        }
+        f.actions.clear();
+        f.groupOverride.clear();
+
+        static char const* names[4] = {"Motion", "Visual", "Extra", "Texture"};
+        for (int i = 0; i < 4; i++) {
+            auto btn = typeinfo_cast<CCMenuItemSpriteExtra*>(nodeAt(m_pageButtons, i));
+            if (!btn) continue;
+            btn->setVisible(f.tabWasVisible[i]);
+            if (auto spr = typeinfo_cast<ButtonSprite*>(btn->getNormalImage())) {
+                spr->setString(names[i]);
+            }
+        }
+    }
+
+    // Показываем обе страницы активной вкладки
+    void applyCompactVisibility() {
+        int active = groupOfPage(m_page);
+        for (int q = 0; q < 4; q++) {
+            if (auto pn = this->pageNodeOf(q)) pn->setVisible(groupOfPage(q) == active);
+
+            auto arr = this->pageObjectsOf(q);
+            if (!arr) continue;
+            for (auto obj : CCArrayExt<CCObject*>(arr)) {
+                auto n = typeinfo_cast<CCNode*>(obj);
+                if (!n || m_fields->icons.count(n)) continue;
+
+                int g = groupOfPage(q);
+                auto it = m_fields->groupOverride.find(n);
+                if (it != m_fields->groupOverride.end()) g = it->second;
+                n->setVisible(g == active);
+            }
+        }
+        this->refreshTextureIcons(active == 1);
+    }
+
+    void refreshTextureIcons(bool show) {
+        if (!show) {
+            for (auto n : m_fields->icons) n->setVisible(false);
+            return;
+        }
+
+        this->applyTexturePage();
+
+        size_t visible = 0;
+        for (auto n : m_fields->icons) {
+            if (n->isVisible()) visible++;
+        }
+        // Запасной вариант, если игра не показала значки сама: 11 столбцов на 8 рядов
+        if (visible == 0 && !m_particleButtons.empty()) {
+            size_t per = 88;
+            size_t start = static_cast<size_t>(std::max(0, m_texturePage)) * per;
+            for (size_t i = 0; i < m_particleButtons.size(); i++) {
+                m_particleButtons[i]->setVisible(i >= start && i < start + per);
+            }
+        }
+    }
+
+    void enableCompact() {
+        if (m_fields->compact) return;
+
+        // Страницы Extra и Texture входят в две новые вкладки
+        if (m_page == 2 || m_page == 3) {
+            if (auto btn = nodeAt(m_pageButtons, m_page == 2 ? 0 : 1)) this->onPage(btn);
+        }
+
+        this->applyCompactLayout();
+        m_fields->compact = true;
+        this->applyCompactVisibility();
+
+        if (m_fields->modeSpr) m_fields->modeSpr->setString("CLASSIC");
+    }
+
+    void disableCompact() {
+        if (!m_fields->compact) return;
+        m_fields->compact = false;
+        this->revertCompactLayout();
+
+        // Обычная видимость: показана только текущая страница
+        for (int q = 0; q < 4; q++) {
+            if (auto pn = this->pageNodeOf(q)) pn->setVisible(q == m_page);
+
+            auto arr = this->pageObjectsOf(q);
+            if (!arr) continue;
+            for (auto obj : CCArrayExt<CCObject*>(arr)) {
+                auto n = typeinfo_cast<CCNode*>(obj);
+                if (!n || m_fields->icons.count(n)) continue;
+                n->setVisible(q == m_page);
+            }
+        }
+        this->refreshTextureIcons(m_page == 3);
+
+        if (m_fields->modeSpr) m_fields->modeSpr->setString("2 TABS");
+    }
+
+    void onToggleCompact(CCObject*) {
+        if (m_fields->compact) this->disableCompact();
+        else this->enableCompact();
+        Mod::get()->setSavedValue("particle-compact", m_fields->compact);
     }
 
     void onPresets(CCObject*) {
@@ -469,7 +882,5 @@ class $modify(PresetParticlePopup, CreateParticlePopup) {
         )->show();
     }
 };
-
-// END OF FILE - nothing below this line
 
 // END OF FILE - nothing below this line
