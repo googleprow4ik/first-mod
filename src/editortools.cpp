@@ -30,9 +30,10 @@ static CCScale9Sprite* makeRoundBg(float w, float h, ccColor3B color, GLubyte op
 // Квадратная кнопка с подписью в одну или две строки
 static CCMenuItemSpriteExtra* makeSquareButton(
     char const* line1, char const* line2, ccColor3B fill,
-    CCObject* target, SEL_MenuHandler selector, CCScale9Sprite** fillOut
+    CCObject* target, SEL_MenuHandler selector,
+    CCScale9Sprite** fillOut, CCLabelBMFont** line2Out
 ) {
-    float size = 24.f;
+    float size = 20.f;
     auto holder = CCNode::create();
     holder->setContentSize(CCSize{size, size});
     CCPoint mid = ccp(size / 2.f, size / 2.f);
@@ -49,15 +50,16 @@ static CCMenuItemSpriteExtra* makeSquareButton(
     bool two = line2 && line2[0] != '\0';
 
     auto l1 = CCLabelBMFont::create(line1, "bigFont.fnt");
-    l1->setScale(0.2f);
-    l1->setPosition({mid.x, mid.y + (two ? 4.f : 0.f)});
+    l1->setScale(0.17f);
+    l1->setPosition({mid.x, mid.y + (two ? 3.4f : 0.f)});
     holder->addChild(l1, 2);
 
     if (two) {
         auto l2 = CCLabelBMFont::create(line2, "bigFont.fnt");
-        l2->setScale(0.2f);
-        l2->setPosition({mid.x, mid.y - 4.f});
+        l2->setScale(0.17f);
+        l2->setPosition({mid.x, mid.y - 3.4f});
         holder->addChild(l2, 2);
+        if (line2Out) *line2Out = l2;
     }
 
     return CCMenuItemSpriteExtra::create(holder, target, selector);
@@ -112,6 +114,30 @@ static std::string timestampText() {
     return std::string(buf);
 }
 
+static std::string pathText(std::filesystem::path const& p) {
+    try {
+        return p.string();
+    } catch (...) {
+        return "?";
+    }
+}
+
+// Папка сохранений игры. Если игра не отдала путь, берём стандартный.
+static std::filesystem::path baseDir() {
+    std::string w = std::string(CCFileUtils::sharedFileUtils()->getWritablePath());
+    if (!w.empty()) return std::filesystem::path(w);
+
+#ifdef GEODE_IS_WINDOWS
+    if (auto p = std::getenv("LOCALAPPDATA")) return std::filesystem::path(p) / "GeometryDash";
+#else
+    if (auto h = std::getenv("HOME")) {
+        return std::filesystem::path(h) / "Library" / "Application Support" / "GeometryDash";
+    }
+#endif
+    std::error_code ec;
+    return std::filesystem::temp_directory_path(ec);
+}
+
 // Удаляем самые старые копии этого уровня, оставляем последние keep штук
 static void pruneOld(std::filesystem::path const& dir, std::string const& prefix, std::string const& ext, size_t keep) {
     std::error_code ec;
@@ -121,9 +147,9 @@ static void pruneOld(std::filesystem::path const& dir, std::string const& prefix
     for (auto const& entry : std::filesystem::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
         auto p = entry.path();
-        std::string fname = p.filename().string();
+        std::string fname = pathText(p.filename());
         if (fname.size() == expected && fname.rfind(prefix, 0) == 0 &&
-            p.extension().string() == "." + ext) {
+            pathText(p.extension()) == "." + ext) {
             files.push_back(p);
         }
     }
@@ -135,6 +161,11 @@ static void pruneOld(std::filesystem::path const& dir, std::string const& prefix
     }
 }
 
+static float intervalSeconds() {
+    int64_t minutes = std::max<int64_t>(1, Mod::get()->getSettingValue<int64_t>("autosave-minutes"));
+    return static_cast<float>(minutes) * 60.f;
+}
+
 // ---------- Автосейв ----------
 
 class AutoSaver : public CCObject {
@@ -142,6 +173,7 @@ public:
     float m_elapsed = 0.f;
     bool m_started = false;
     std::map<std::string, std::string> m_last;
+    Ref<CCLabelBMFont> m_label; // подпись на кнопке AUTO SAVE (обратный отсчёт)
 
     static AutoSaver* get() {
         static AutoSaver* inst = nullptr;
@@ -161,7 +193,7 @@ public:
     }
 
     static std::filesystem::path folder() {
-    return std::filesystem::path(std::string(CCFileUtils::sharedFileUtils()->getWritablePath())) / "BetterCreatorsAutosaves";
+        return baseDir() / "BetterCreatorsAutosaves";
     }
 
     static void tell(std::string const& msg, bool ok) {
@@ -179,6 +211,17 @@ public:
 
     void resetTimer() {
         m_elapsed = 0.f;
+        this->updateLabel();
+    }
+
+    void updateLabel() {
+        if (!m_label || !m_label->getParent()) return;
+        if (!enabled()) {
+            m_label->setString("SAVE");
+            return;
+        }
+        int remain = std::max(0, static_cast<int>(intervalSeconds() - m_elapsed));
+        m_label->setString(fmt::format("{}:{:02}", remain / 60, remain % 60).c_str());
     }
 
     // Сохраняет уровень игрой и пишет копию в файл. Возвращает текст для уведомления.
@@ -194,7 +237,7 @@ public:
         auto level = editor->m_level;
         std::string data = level->m_levelString;
         if (data.empty()) {
-            message = "Autosave: the level is empty";
+            message = "Autosave: the game returned an empty level";
             return false;
         }
 
@@ -216,6 +259,10 @@ public:
         std::error_code ec;
         auto dir = folder();
         std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            message = "Autosave: cannot create folder " + pathText(dir);
+            return false;
+        }
 
         std::string xml;
         xml += "<?xml version=\"1.0\"?><plist version=\"1.0\" gjver=\"2.0\"><dict>";
@@ -231,7 +278,7 @@ public:
 
         std::ofstream out(dir / fileName, std::ios::binary);
         if (!out) {
-            message = "Autosave: cannot write the file";
+            message = "Autosave: cannot write " + pathText(dir / fileName);
             return false;
         }
         out << xml;
@@ -243,6 +290,7 @@ public:
         pruneOld(dir, prefix, ext, keep);
 
         message = "Autosaved: " + fileName;
+        log::info("{} (in {})", message, pathText(dir));
         return true;
     }
 
@@ -252,12 +300,13 @@ public:
 
         if (!editor || !enabled()) {
             m_elapsed = 0.f;
+            this->updateLabel();
             return;
         }
 
-        float interval = static_cast<float>(std::max<int64_t>(1, Mod::get()->getSettingValue<int64_t>("autosave-minutes"))) * 60.f;
         m_elapsed += dt;
-        if (m_elapsed < interval) return;
+        this->updateLabel();
+        if (m_elapsed < intervalSeconds()) return;
 
         // Во время теста уровня не сохраняем, попробуем на следующей секунде
         if (static_cast<int>(editor->m_playbackMode) == 1) return;
@@ -274,45 +323,69 @@ public:
 class $modify(ToolsEditorUI, EditorUI) {
     struct Fields {
         CCScale9Sprite* autoFill = nullptr;
+        CCMenu* menu = nullptr;
+        LevelEditorLayer* editor = nullptr;
     };
 
     bool init(LevelEditorLayer* layer) {
         if (!EditorUI::init(layer)) return false;
 
+        m_fields->editor = layer;
+
         AutoSaver::get()->ensureStarted();
-        AutoSaver::get()->resetTimer();
 
         float x = static_cast<float>(Mod::get()->getSettingValue<int64_t>("tools-x"));
         float y = static_cast<float>(Mod::get()->getSettingValue<int64_t>("tools-y"));
-        float step = 28.f;
+        float step = 24.f;
 
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
+        m_fields->menu = menu;
 
         auto music = makeSquareButton(
             "MUSIC", "", ccColor3B{150, 95, 50},
-            this, menu_selector(ToolsEditorUI::onMusic), nullptr
+            this, menu_selector(ToolsEditorUI::onMusic), nullptr, nullptr
         );
         music->setPosition({x, y});
         menu->addChild(music);
 
+        CCLabelBMFont* autoLabel = nullptr;
         auto autoBtn = makeSquareButton(
             "AUTO", "SAVE", ccColor3B{115, 115, 115},
-            this, menu_selector(ToolsEditorUI::onAuto), &m_fields->autoFill
+            this, menu_selector(ToolsEditorUI::onAuto), &m_fields->autoFill, &autoLabel
         );
         autoBtn->setPosition({x + step, y});
         menu->addChild(autoBtn);
+        AutoSaver::get()->m_label = autoLabel;
+
+        auto nowBtn = makeSquareButton(
+            "SAVE", "NOW", ccColor3B{200, 130, 60},
+            this, menu_selector(ToolsEditorUI::onNow), nullptr, nullptr
+        );
+        nowBtn->setPosition({x + step * 2.f, y});
+        menu->addChild(nowBtn);
 
         auto folderBtn = makeSquareButton(
             "FOLDER", "", ccColor3B{90, 130, 190},
-            this, menu_selector(ToolsEditorUI::onFolder), nullptr
+            this, menu_selector(ToolsEditorUI::onFolder), nullptr, nullptr
         );
-        folderBtn->setPosition({x + step * 2.f, y});
+        folderBtn->setPosition({x + step * 3.f, y});
         menu->addChild(folderBtn);
 
         this->addChild(menu, 100);
+
+        AutoSaver::get()->resetTimer();
         this->updateAutoLook();
+        this->schedule(schedule_selector(ToolsEditorUI::tickTools));
         return true;
+    }
+
+    // Прячем кнопки во время теста уровня
+    void tickTools(float) {
+        if (!m_fields->menu) return;
+        bool playing = m_fields->editor &&
+                       static_cast<int>(m_fields->editor->m_playbackMode) == 1;
+        m_fields->menu->setVisible(!playing);
     }
 
     void updateAutoLook() {
@@ -338,6 +411,13 @@ class $modify(ToolsEditorUI, EditorUI) {
         )->show();
     }
 
+    // Сохранить прямо сейчас и показать результат (удобно для проверки)
+    void onNow(CCObject*) {
+        std::string message;
+        bool ok = AutoSaver::get()->saveNow(m_fields->editor, message);
+        Notification::create(message, ok ? NotificationIcon::Success : NotificationIcon::Error)->show();
+    }
+
     void onFolder(CCObject*) {
         std::error_code ec;
         auto dir = AutoSaver::folder();
@@ -345,15 +425,12 @@ class $modify(ToolsEditorUI, EditorUI) {
 
         // Открываем папку системной командой
 #ifdef GEODE_IS_WINDOWS
-        std::string cmd = "explorer \"" + dir.string() + "\"";
+        std::string cmd = "explorer \"" + pathText(dir) + "\"";
 #else
-        std::string cmd = "open \"" + dir.string() + "\"";
+        std::string cmd = "open \"" + pathText(dir) + "\"";
 #endif
         std::system(cmd.c_str());
     }
 };
-
-// END OF FILE - nothing below this line
-
 
 // END OF FILE - nothing below this line
